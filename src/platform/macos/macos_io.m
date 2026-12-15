@@ -251,6 +251,7 @@ bool macos_hdr_output(void *ctx, const uint8_t *png, size_t length, int32_t mode
 @property (nonatomic, assign) CGFloat initialZoom;
 @property (nonatomic, assign) CGFloat zoomDelta;
 @property (nonatomic, assign) CGFloat opacityDelta;
+@property (nonatomic, assign) BOOL hideBorder;
 - (void)closePin;
 - (void)replaceImage:(CGImageRef)image;
 @end
@@ -682,6 +683,8 @@ void macos_pin_edit_end(void) {
     all.state = snip_core_settings().pin_top ? NSControlStateValueOn : NSControlStateValueOff;
     NSMenuItem *top_item = [menu addItemWithTitle:macos_label("Keep this pin on top") action:@selector(onMenuTopmost:) keyEquivalent:@""];
     top_item.state = (self.level == NSFloatingWindowLevel) ? NSControlStateValueOn : NSControlStateValueOff;
+    NSMenuItem *border_item = [menu addItemWithTitle:macos_label("Remove border") action:@selector(onMenuBorder:) keyEquivalent:@""];
+    border_item.state = self.hideBorder ? NSControlStateValueOn : NSControlStateValueOff;
     [menu addItem:[NSMenuItem separatorItem]];
     [menu addItemWithTitle:macos_label("Preferences…") action:@selector(onMenuSettings:) keyEquivalent:@""];
     [menu addItemWithTitle:macos_label("Close (Esc)") action:@selector(onMenuClose:) keyEquivalent:@""];
@@ -726,6 +729,12 @@ void macos_pin_edit_end(void) {
 - (void)onMenuTopmost:(id)sender {
     (void)sender;
     self.level = (self.level == NSFloatingWindowLevel) ? NSNormalWindowLevel : NSFloatingWindowLevel;
+}
+
+- (void)onMenuBorder:(id)sender {
+    (void)sender;
+    self.hideBorder = !self.hideBorder;
+    self.contentView.layer.borderWidth = self.hideBorder ? 0 : 1.0;
 }
 
 - (void)onMenuClose:(id)sender {

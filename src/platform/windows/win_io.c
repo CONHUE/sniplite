@@ -713,7 +713,7 @@ typedef struct {
     RECT bounds, view;
     float zoom, start_zoom;
     int opacity, wheel[2], corner;
-    bool topmost, dragging, coarse, saving;
+    bool topmost, dragging, coarse, saving, hide_border;
     POINT start, anchor;
     POINT wheel_anchor;
     RECT wheel_base;
@@ -730,7 +730,7 @@ static const uint32_t *stitch_pixels;
 static snip_size_t stitch_size;
 enum { PIN_BADGE = 1, PIN_REFINE };
 enum { PIN_COPY = 1, PIN_SAVE, PIN_EDIT, PIN_OCR, PIN_RESET, PIN_TOP_ALL, PIN_TOP,
-       PIN_CLOSE, PIN_CLOSE_ALL, PIN_PREFS, PIN_TRANSFORM = 20 };
+       PIN_BORDER, PIN_CLOSE, PIN_CLOSE_ALL, PIN_PREFS, PIN_TRANSFORM = 20 };
 
 static win_pin_data_t *pin_data(HWND hwnd) {
     return (win_pin_data_t *)(intptr_t)GetWindowLongPtrW(hwnd, GWLP_USERDATA);
@@ -780,8 +780,10 @@ static bool draw_pin_image(win_pin_data_t *p, HDC dst, RECT r, bool coarse) {
 static bool draw_pin(win_pin_data_t *p, HDC dst, RECT r, bool coarse) {
     if (!draw_pin_image(p, dst, r, coarse)) return false;
     HBRUSH brush = GetStockObject(DC_BRUSH);
-    SetDCBrushColor(dst, GetForegroundWindow() == p->hwnd ? RGB(26, 140, 255) : RGB(128, 128, 128));
-    FrameRect(dst, &r, brush);
+    if (!p->hide_border) {
+        SetDCBrushColor(dst, GetForegroundWindow() == p->hwnd ? RGB(26, 140, 255) : RGB(128, 128, 128));
+        FrameRect(dst, &r, brush);
+    }
     if (*p->badge) {
         int pad = MulDiv(6, GetDpiForWindow(p->hwnd), 96);
         HFONT font = CreateFontW(-2 * pad, 0, 0, 0, FW_NORMAL, 0, 0, 0, DEFAULT_CHARSET,
@@ -1092,6 +1094,10 @@ static void pin_command(win_pin_data_t *p, int cmd) {
             if (win->prefs_hwnd) InvalidateRect(win->prefs_hwnd, NULL, FALSE);
             break;
         case PIN_TOP: pin_top(p, !p->topmost); break;
+        case PIN_BORDER:
+            p->hide_border = !p->hide_border;
+            present_pin(p, p->bounds, p->coarse);
+            break;
         case PIN_CLOSE: DestroyWindow(p->hwnd); break;
         case PIN_CLOSE_ALL: win_pin_close_all(win); break;
         case PIN_PREFS: snip_core_on_action(SNIP_ACTION_OPEN_SETTINGS); break;
@@ -1150,6 +1156,7 @@ static void pin_menu(win_pin_data_t *p, POINT point) {
     win_append_menu(menu, MF_STRING | (p->zoom == 1 ? MF_GRAYED : 0), PIN_RESET, WL_ORIGINAL_SIZE);
     win_append_menu(menu, MF_STRING | (prefs.pin_top ? MF_CHECKED : 0), PIN_TOP_ALL, WL_KEEP_PINS_ON_TOP_BY_DEFAULT);
     win_append_menu(menu, MF_STRING | (p->topmost ? MF_CHECKED : 0), PIN_TOP, WL_KEEP_THIS_PIN_ON_TOP);
+    win_append_menu(menu, MF_STRING | (p->hide_border ? MF_CHECKED : 0), PIN_BORDER, WL_REMOVE_BORDER);
     AppendMenuW(menu, MF_SEPARATOR, 0, NULL);
     win_append_menu(menu, MF_STRING, PIN_CLOSE, WL_CLOSE_ESC);
     win_append_menu(menu, MF_STRING, PIN_CLOSE_ALL, WL_CLOSE_ALL_PINS);
