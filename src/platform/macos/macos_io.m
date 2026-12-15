@@ -93,8 +93,9 @@ NSString *macos_capture_stem(void) {
 NSURL *macos_auto_image(NSString *dir, NSString *ext, const char *staged) {
     if (!dir) dir = [NSString stringWithUTF8String:snip_core_output_dir(false)];
     NSString *stem = macos_capture_stem();
-    for (int i = 0; dir.length && i < 1000; i++) {
-        NSString *name = i ? [NSString stringWithFormat:@"%@_%d", stem, i] : stem;
+    char suffix[5];
+    for (unsigned i = 0; dir.length && snip_core_file_suffix(i, suffix); ++i) {
+        NSString *name = i ? [stem stringByAppendingFormat:@"%s", suffix] : stem;
         NSString *path = [dir stringByAppendingPathComponent:[name stringByAppendingPathExtension:ext]];
         int result = staged ? renamex_np(staged, path.fileSystemRepresentation, RENAME_EXCL) :
                               open(path.fileSystemRepresentation, O_WRONLY | O_CREAT | O_EXCL, 0600);

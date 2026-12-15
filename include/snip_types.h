@@ -78,7 +78,13 @@ typedef enum {
     SNIP_ACTION_OCR_SHOW = 6,
     SNIP_ACTION_OCR_COPY = 7,
     SNIP_ACTION_OPEN_SETTINGS = 8,
-    SNIP_ACTION_QUIT = 9
+    SNIP_ACTION_QUIT = 9,
+    SNIP_ACTION_COPY_SELECTION = 10,
+    SNIP_ACTION_RECORD_SCREEN = 11,
+    SNIP_ACTION_RECORD_GIF = 12,
+    SNIP_ACTION_SAVE_SCREEN = 13,
+    SNIP_ACTION_SAVE_WINDOW = 14,
+    SNIP_ACTION_CLOSE_PINS = 15
 } snip_action_t;
 
 /* Semantic roles of retained compositor layers for zero-upload movement. */

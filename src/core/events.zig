@@ -6,7 +6,7 @@
 //
 
 const std = @import("std");
-const types = @import("types.zig");
+const types = @import("../platform/platform.zig");
 
 pub const Kind = enum(u32) {
     action = 1,

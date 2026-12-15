@@ -248,19 +248,22 @@ static snip_rect_t corner_bounds(const snip_point_t corners[4], int pad) {
     return (snip_rect_t){box.left-pad, box.top-pad, box.right+pad, box.bottom+pad};
 }
 
-/* Return the same overlay to software painting, including after device loss.
- * The redirected surface needs a whole frame before any incremental damage. */
+/* A visible no-redirection target cannot reliably acquire a GDI bitmap
+ * by changing its style. Keep the input, capture and IME on the original
+ * HWND and give software rendering an owned, hit-transparent surface. */
 static bool software_overlay(win_display_slot_t *slot) {
-    /* An unmappable first frame is handled once by the owner at commit. */
     if (!win_read_pixels(slot)) return false;
-    win_scene_close(&slot->scene, false);
     HWND hwnd = slot->overlay_hwnd;
-    LONG_PTR ex = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
-    if (ex & WS_EX_NOREDIRECTIONBITMAP) {
-        SetWindowLongPtrW(hwnd, GWL_EXSTYLE, ex & ~WS_EX_NOREDIRECTIONBITMAP);
-        SetWindowPos(hwnd, NULL, 0, 0, 0, 0,
-                     SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOZORDER | SWP_FRAMECHANGED);
+    if (GetWindowLongPtrW(hwnd, GWL_EXSTYLE) & WS_EX_NOREDIRECTIONBITMAP) {
+        HWND paint = CreateWindowExW(WS_EX_TOOLWINDOW | WS_EX_TOPMOST | WS_EX_NOACTIVATE,
+                                      OVERLAY_CLASS, L"", WS_POPUP, slot->monitor_rect.left, slot->monitor_rect.top,
+                                      slot->pixel_width, slot->pixel_height, hwnd, NULL, GetModuleHandleW(NULL), NULL);
+        if (!paint) return false;
+        slot->paint_hwnd = paint;
+        SetWindowLongPtrW(paint, GWLP_USERDATA, (LONG_PTR)slot);
+        if (IsWindowVisible(hwnd)) ShowWindow(paint, SW_SHOWNOACTIVATE);
     }
+    win_scene_close(&slot->scene, false);
     slot->layers[SNIP_LAYER_BACKGROUND].dirty = true;
     return true;
 }
@@ -317,6 +320,7 @@ static bool present_display(win_display_slot_t *slot) {
     slot->patch_count = 0;
     if (!damage.count) return true;
     if (slot->staged || (!slot->editor_dib && !IsWindowVisible(slot->overlay_hwnd))) return true;
+    HWND target = slot->paint_hwnd ? slot->paint_hwnd : slot->overlay_hwnd;
     if (!slot->back_dc && !slot->editor_dib && (rotated || slot->layers[SNIP_LAYER_CANVAS].visible) &&
         win_prepare_backbuffer(slot)) {
         damage.rects[0] = damage.bounds;
@@ -332,9 +336,9 @@ static bool present_display(win_display_slot_t *slot) {
             composite_rect(slot, r, slot->back_pixels + (size_t)r.top * slot->pixel_width + r.left, slot->pixel_width);
         }
         if (slot->back_dc) {
-            HDC screen = GetDC(slot->overlay_hwnd);
-            if (!screen || !present_rect(slot, screen, box)) InvalidateRect(slot->overlay_hwnd, NULL, FALSE);
-            if (screen) ReleaseDC(slot->overlay_hwnd, screen);
+            HDC screen = GetDC(target);
+            if (!screen || !present_rect(slot, screen, box)) InvalidateRect(target, NULL, FALSE);
+            if (screen) ReleaseDC(target, screen);
             GdiFlush();
             return true;
         }
@@ -349,17 +353,17 @@ static bool present_display(win_display_slot_t *slot) {
         if (dc) DeleteDC(dc);
         return true;
     }
-    HDC dc = GetDC(slot->overlay_hwnd);
+    HDC dc = GetDC(target);
     if (dc != NULL) {
         for (int32_t i = 0; i < damage.count; i++) {
             if (!present_rect(slot, dc, damage.rects[i])) {
-                InvalidateRect(slot->overlay_hwnd, NULL, FALSE);
+                InvalidateRect(target, NULL, FALSE);
                 break;
             }
         }
-        ReleaseDC(slot->overlay_hwnd, dc);
+        ReleaseDC(target, dc);
     } else {
-        InvalidateRect(slot->overlay_hwnd, NULL, FALSE);
+        InvalidateRect(target, NULL, FALSE);
     }
     return true;
 }
@@ -547,7 +551,11 @@ static void overlay_cursor(HWND hwnd, int32_t display, POINT pt) {
 static void refresh_cursor(HWND hwnd, int32_t display) {
     POINT pt;
     if (dialog_open || !IsWindowVisible(hwnd) || !GetCursorPos(&pt)) return;
-    if (GetCapture() != hwnd && WindowFromPoint(pt) != hwnd) return;
+    if (GetCapture() != hwnd) {
+        HWND hit = WindowFromPoint(pt);
+        win_display_slot_t *slot = (win_display_slot_t *)GetWindowLongPtrW(hwnd, GWLP_USERDATA);
+        if (hit != hwnd && (!hit || !slot || hit != slot->paint_hwnd)) return;
+    }
     if (ScreenToClient(hwnd, &pt)) overlay_cursor(hwnd, display, pt);
 }
 
@@ -662,6 +670,7 @@ static LRESULT CALLBACK overlay_wnd_proc(HWND hwnd, UINT msg, WPARAM wparam, LPA
         }
         return DefWindowProcW(hwnd, msg, wparam, lparam);
     }
+    if (msg == WM_NCHITTEST && hwnd == slot->paint_hwnd) return HTTRANSPARENT;
     int32_t disp_idx = slot->display_index;
     if (dialog_open && ((msg >= WM_MOUSEFIRST && msg <= WM_MOUSELAST) ||
                         (msg >= WM_KEYFIRST && msg <= WM_KEYLAST) || msg == WM_CLOSE)) return 0;
@@ -670,7 +679,8 @@ static LRESULT CALLBACK overlay_wnd_proc(HWND hwnd, UINT msg, WPARAM wparam, LPA
         case WM_ERASEBKGND:
             return 1;
         case WM_PAINT: {
-            if (slot->editor_dib || slot->scene) return DefWindowProcW(hwnd, msg, wparam, lparam);
+            if (slot->editor_dib || slot->scene || (slot->paint_hwnd && hwnd != slot->paint_hwnd))
+                return DefWindowProcW(hwnd, msg, wparam, lparam);
             PAINTSTRUCT ps;
             HDC dc = BeginPaint(hwnd, &ps);
             RECT r = ps.rcPaint;
@@ -962,14 +972,18 @@ bool win_overlay_open(win_context_t *win) {
     return true;
 }
 
+static void hide_overlay(win_display_slot_t *slot) {
+    if (slot->paint_hwnd) ShowWindow(slot->paint_hwnd, SW_HIDE);
+    if (slot->overlay_hwnd) ShowWindow(slot->overlay_hwnd, SW_HIDE);
+}
+
 /* Keep the frozen frame while the shell runs its nested dialog loop.
  * A successful save goes straight to win_overlay_close. */
 void win_save_panel(void *ctx, bool opening) {
     win_context_t *win = ctx;
     dialog_open = opening;
     if (opening) {
-        for (int i = 0; i < win->display_count; ++i)
-            ShowWindow(win->slots[i].overlay_hwnd, SW_HIDE);
+        for (int i = 0; i < win->display_count; ++i) hide_overlay(&win->slots[i]);
     } else {
         win->first_frame = true;
         win_layer_commit(win);
@@ -982,6 +996,11 @@ void win_overlay_release(win_display_slot_t *slot) {
     HWND hwnd = slot->overlay_hwnd;
     if (!hwnd) return;
     win_ime_end(slot);
+    if (slot->paint_hwnd) {
+        SetWindowLongPtrW(slot->paint_hwnd, GWLP_USERDATA, 0);
+        DestroyWindow(slot->paint_hwnd);
+        slot->paint_hwnd = NULL;
+    }
     slot->dragging = false;
     slot->overlay_hwnd = NULL;
     if (slot->primed || hwnd == capture_windows[slot->display_index]) {
@@ -989,8 +1008,7 @@ void win_overlay_release(win_display_slot_t *slot) {
         if (GetCapture() == hwnd) ReleaseCapture();
         KillTimer(hwnd, 95);
         ShowWindow(hwnd, SW_HIDE);
-        /* A software fallback gives a primed window a redirection bitmap.
-         * Retire that HWND instead of revealing the old bitmap next time. */
+        /* Retire a failed target rather than showing stale visuals on reuse. */
         bool reset = (!slot->primed || slot->scene) && win_scene_close(&slot->scene, slot->primed);
         if (slot->staged && !cloak(hwnd, FALSE)) reset = false;
         slot->staged = slot->primed = false;
@@ -1005,8 +1023,7 @@ void win_overlay_close(win_context_t *win) {
     win->picker_popup = NULL;
     /* Hide every screen before waiting for any composition target. */
     if (win->display_count > 1)
-        for (int i = 0; i < win->display_count; ++i)
-            if (win->slots[i].overlay_hwnd) ShowWindow(win->slots[i].overlay_hwnd, SW_HIDE);
+        for (int i = 0; i < win->display_count; ++i) hide_overlay(&win->slots[i]);
     for (int32_t i = 0; i < win->display_count; i++)
         win_overlay_release(&win->slots[i]);
 }
@@ -1173,7 +1190,8 @@ void win_layer_commit(void *ctx) {
             slot->staged = false;
         } else {
             ShowWindow(hwnd, SW_SHOWNOACTIVATE);
-            UpdateWindow(hwnd);
+            if (slot->paint_hwnd) ShowWindow(slot->paint_hwnd, SW_SHOWNOACTIVATE);
+            UpdateWindow(slot->paint_hwnd ? slot->paint_hwnd : hwnd);
         }
     }
     if (win->first.ready) win->first.painted = win_now_ms(ctx);

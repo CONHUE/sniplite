@@ -57,7 +57,8 @@ typedef struct {
     CFMachPortRef event_tap;
     CFRunLoopSourceRef event_tap_source;
     dispatch_queue_t snap_queue, snap_ax_queue;
-    CFArrayRef snap_windows;
+    struct snap_window *snap_windows;
+    size_t snap_count;
     volatile int32_t snap_generation;
     CGWindowID snap_window;
     int32_t snap_display;

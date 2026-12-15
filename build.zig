@@ -20,8 +20,8 @@ fn host_tool(b: *std.Build, name: []const u8, source: []const u8) *std.Build.Ste
 // Attach architecture-appropriate hand-scheduled SIMD assembly to a module.
 fn add_simd_assembly(b: *std.Build, mod: *std.Build.Module, arch: std.Target.Cpu.Arch) void {
     switch (arch) {
-        .aarch64 => mod.addAssemblyFile(b.path("src/core/asm/arm64/pixel_neon.S")),
-        .x86_64 => mod.addAssemblyFile(b.path("src/core/asm/x86_64/pixel_avx2.S")),
+        .aarch64 => mod.addAssemblyFile(b.path("src/graphics/asm/arm64/pixel_neon.S")),
+        .x86_64 => mod.addAssemblyFile(b.path("src/graphics/asm/x86_64/pixel_avx2.S")),
         else => {},
     }
 }
@@ -59,7 +59,7 @@ pub fn build(b: *std.Build) void {
 
     // 1. Shared Zig core static library (exports snip_core_* via C ABI).
     const core_mod = b.createModule(.{
-        .root_source_file = b.path("src/core/main.zig"),
+        .root_source_file = b.path("src/main.zig"),
         .target = app_target,
         .optimize = optimize,
         .link_libc = true,

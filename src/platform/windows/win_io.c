@@ -495,12 +495,11 @@ static bool reserve_capture_name(wchar_t *path, int n, snip_image_format_t forma
     const wchar_t *ext = format == SNIP_FORMAT_JPEG ? L"jpg" : format == SNIP_FORMAT_BMP ? L"bmp" : L"png";
     if (!n) n = win_capture_folder(path, snip_core_output_dir(false));
     if (!n || n + lstrlenW(name) + 12 >= MAX_PATH) return false;
-    for (int i = 0; i < 1000; i++) {
-        lstrcpyW(path + n, name);
-        int end = lstrlenW(path);
-        if (i) _snwprintf(path + end, MAX_PATH - end, L"_%d", i);
-        lstrcatW(path, L".");
-        lstrcatW(path, ext);
+    lstrcpyW(path + n, name);
+    int end = lstrlenW(path);
+    char suffix[5];
+    for (unsigned i = 0; snip_core_file_suffix(i, suffix); ++i) {
+        wsprintfW(path + end, L"%S.%s", suffix, ext);
         HANDLE file = CreateFileW(path, GENERIC_WRITE, 0, NULL, CREATE_NEW, FILE_ATTRIBUTE_NORMAL, NULL);
         if (file != INVALID_HANDLE_VALUE) {
             if (reserved) *reserved = file;

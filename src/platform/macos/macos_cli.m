@@ -51,72 +51,28 @@ static int cli_format(const char *path) {
     return -1;
 }
 
-static bool cli_rect(const char *p, snip_rect_t *rect) {
-    int v[4];
-    for (int i = 0; i < 4; ++i) {
-        char *end;
-        long n = strtol(p, &end, 10);
-        if (p == end || *end != (i < 3 ? ',' : 0) || n < -1000000 || n > 1000000) return false;
-        v[i] = (int)n;
-        p = end + 1;
-    }
-    *rect = (snip_rect_t){v[0], v[1], v[0]+v[2], v[1]+v[3]};
-    return v[2] > 0 && v[3] > 0;
-}
-
 static bool cli_parse(int argc, const char **av, cli_request_t *r) {
-    static const char *verbs[] = {"start", "status", "quit", "settings", "pin", "pick", "ocr", "update", "capture"};
-    static const char *pages[] = {"general", "capture", "pin", "record", "picker", "ocr", "hotkeys",
-                                  "permissions", "update", "about", "ocr-install"};
-    static const char *keys[] = {"--hotkey", "--copy-hotkey", "--quick-hotkey", "--pin-hotkey", "--toggle-hotkey",
-                                 "--pick-hotkey", "--record-hotkey", "--ocr-hotkey", "--ocr-copy-hotkey",
-                                 "--long-hotkey", "--window-hotkey"};
-    for (int i = 0; i < 9; ++i) if (cli_eq(av[1], verbs[i])) r->verb = i + 1;
-    if (cli_eq(av[1], "exit")) r->verb = CLI_QUIT;
-    if (cli_eq(av[1], "--settings")) r->verb = CLI_SETTINGS;
-    bool bare = !r->verb && av[1][0] == '-';
-    if (bare) r->verb = CLI_START;
-    if (!r->verb) return false;
-    bool have_page = false;
-    for (int i = bare ? 1 : 2; i < argc; ++i) {
-        const char *p = av[i];
-        if (cli_eq(p, "--json")) continue;
-        if (r->verb == CLI_START) {
-            unsigned j = 0;
-            while (j < SNIP_HOTKEY_COUNT && !cli_eq(p, keys[j])) ++j;
-            if (j == SNIP_HOTKEY_COUNT || ++i == argc || !*av[i] ||
-                strlcpy(r->keys[j], av[i], sizeof(r->keys[j])) >= sizeof(r->keys[j])) return false;
-        } else if (r->verb == CLI_SETTINGS && !have_page) {
-            unsigned j = 0;
-            if (!cli_eq(p, "advanced")) while (j < 11 && !cli_eq(p, pages[j])) ++j;
-            if (j >= 11) return false;
-            r->page = j;
-            have_page = true;
-        } else if (r->verb == CLI_OCR && cli_eq(p, "--copy")) r->flags |= CLI_COPY;
-        else if (r->verb == CLI_UPDATE && cli_eq(p, "--install")) r->flags |= CLI_INSTALL;
-        else if (r->verb == CLI_CAPTURE || r->verb == CLI_PIN) {
-            if (r->verb == CLI_PIN || cli_eq(p, "--out")) {
-                if (r->verb == CLI_CAPTURE && ++i == argc) return false;
-                if (*r->path || !*av[i] || !strncmp(av[i], "--", 2)) return false;
-                NSString *path = [NSString stringWithUTF8String:av[i]];
-                if (!path) return false;
-                NSURL *url = [NSURL fileURLWithPath:path].absoluteURL;
-                if (![url getFileSystemRepresentation:r->path maxLength:sizeof(r->path)]) return false;
-                if (r->verb == CLI_CAPTURE && !url.hasDirectoryPath && cli_format(r->path) < 0) return false;
-            } else if (cli_eq(p, "--clip")) r->flags |= CLI_CLIP;
-            else if (cli_eq(p, "--pin")) r->flags |= CLI_AS_PIN;
-            else if (cli_eq(p, "--wait")) r->flags |= CLI_WAIT;
-            else if (cli_eq(p, "--once")) r->flags |= CLI_ONCE;
-            else if (cli_eq(p, "--full")) r->flags |= CLI_FULL;
-            else if (cli_eq(p, "--rect") && ++i < argc && !(r->flags & CLI_REGION)) {
-                if (!cli_rect(av[i], &r->rect)) return false;
-                r->flags |= CLI_REGION;
-            } else return false;
-        } else return false;
-    }
-    if ((r->flags & CLI_FULL) && (r->flags & CLI_REGION)) return false;
-    if (r->verb == CLI_CAPTURE && !*r->path && !(r->flags & CLI_AS_PIN)) r->flags |= CLI_CLIP;
-    return true;
+    // The local socket protocol predates the shared command numbers.
+    static const unsigned char wire[] = {0, CLI_START, CLI_STATUS, CLI_QUIT, CLI_SETTINGS,
+                                         CLI_CAPTURE, CLI_PIN, CLI_PICK, CLI_OCR, CLI_OCR, CLI_UPDATE};
+    snip_command_t input;
+    if (!snip_core_parse_command(argc, av, &input) || input.verb >= sizeof(wire)) return false;
+    r->verb = wire[input.verb];
+    r->flags = input.flags & (CLI_FULL | CLI_REGION | CLI_CLIP | CLI_AS_PIN);
+    if (input.flags & SNIP_ARG_WAIT) r->flags |= CLI_WAIT;
+    if (input.flags & SNIP_ARG_ONCE) r->flags |= CLI_ONCE;
+    if (input.verb == SNIP_CMD_COPY_OCR) r->flags |= CLI_COPY;
+    if (input.install) r->flags |= CLI_INSTALL;
+    r->rect = input.rect;
+    r->page = input.page;
+    for (int k = 0; k < SNIP_HOTKEY_COUNT; ++k)
+        if (input.keys[k] && strlcpy(r->keys[k], av[input.keys[k]], sizeof(r->keys[k])) >= sizeof(r->keys[k])) return false;
+    if (!input.path) return true;
+    NSString *path = [NSString stringWithUTF8String:av[input.path]];
+    if (!path) return false;
+    NSURL *url = [NSURL fileURLWithPath:path].absoluteURL;
+    if (![url getFileSystemRepresentation:r->path maxLength:sizeof(r->path)]) return false;
+    return r->verb != CLI_CAPTURE || url.hasDirectoryPath || cli_format(r->path) >= 0;
 }
 
 static int cli_report(const cli_request_t *r, int code, const char *json) {

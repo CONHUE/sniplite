@@ -14,9 +14,11 @@
 #include <string.h>
 
 #define CLI_TAG 0x32434c53u
-enum { START = 1, STATUS, QUIT, SETTINGS, CAPTURE, PIN, PICK, OCR, COPY_OCR };
-enum { FULL = 1, REGION = 2, CLIP = 4, AS_PIN = 8, ONCE = 16, WAIT = 32, JSON = 64,
-       FORCE_GDI = 128, FORCE_DXGI = 256, FOLDER = 512, BACKEND = FORCE_GDI | FORCE_DXGI };
+enum { START = SNIP_CMD_START, STATUS = SNIP_CMD_STATUS, QUIT = SNIP_CMD_QUIT, SETTINGS = SNIP_CMD_SETTINGS,
+       CAPTURE = SNIP_CMD_CAPTURE, PIN = SNIP_CMD_PIN, PICK = SNIP_CMD_PICK, OCR = SNIP_CMD_OCR, COPY_OCR = SNIP_CMD_COPY_OCR };
+enum { FULL = SNIP_ARG_FULL, REGION = SNIP_ARG_REGION, CLIP = SNIP_ARG_CLIP, AS_PIN = SNIP_ARG_PIN,
+       ONCE = SNIP_ARG_ONCE, WAIT = SNIP_ARG_WAIT, JSON = 64, FORCE_GDI = SNIP_ARG_GDI, FORCE_DXGI = SNIP_ARG_DXGI,
+       FOLDER = 512, BACKEND = FORCE_GDI | FORCE_DXGI };
 enum { OK, FAILED_REQUEST, BAD_ARGUMENT, NOT_RUNNING, EMPTY, KEY_BUSY, CANCELED, PENDING };
 
 typedef struct {
@@ -86,19 +88,6 @@ static bool valid_rect(snip_rect_t r) {
            r.left < r.right && r.top < r.bottom;
 }
 
-static bool parse_rect(const wchar_t *p, snip_rect_t *r) {
-    int v[4];
-    for (int i = 0; i < 4; ++i) {
-        wchar_t *end;
-        long n = wcstol(p, &end, 10);
-        if (end == p || n < -1000000 || n > 1000000 || *end != (i == 3 ? 0 : L',')) return false;
-        p = end + 1;
-        v[i] = (int)n;
-    }
-    *r = (snip_rect_t){ v[0], v[1], v[0]+v[2], v[1]+v[3] };
-    return valid_rect(*r);
-}
-
 static bool local_image(const wchar_t *path, bool folder) {
     if (!path[0]) return true;
     if (path[MAX_PATH-1] || !((path[0] >= L'A' && path[0] <= L'Z') ||
@@ -124,20 +113,6 @@ static bool resolve_image(const wchar_t *arg) {
     return local_image(client.path, false);
 }
 
-/* The lists are double-NUL terminated in the order used by the wire protocol. */
-static int choice(const wchar_t *arg, const wchar_t *list) {
-    for (int i = 0; *list; ++i, list += lstrlenW(list) + 1)
-        if (eq(arg, list)) return i;
-    return -1;
-}
-
-static bool override_key(const wchar_t *arg, const wchar_t *key) {
-    int i = choice(arg, L"--hotkey\0--copy-hotkey\0--quick-hotkey\0--pin-hotkey\0"
-                        L"--toggle-hotkey\0--pick-hotkey\0--record-hotkey\0--ocr-hotkey\0"
-                        L"--ocr-copy-hotkey\0--long-hotkey\0--window-hotkey\0");
-    return (unsigned)i < SNIP_HOTKEY_COUNT && *key && win_utf8(key, client.keys[i], sizeof(client.keys[i]));
-}
-
 static int parse(int argc, wchar_t **av) {
     if (argc < 2) { client.verb = START; return -1; }
     const wchar_t *cmd = av[1];
@@ -158,12 +133,10 @@ static int parse(int argc, wchar_t **av) {
         print_line("\n  sniplite capture [--full | --rect x,y,w,h] [--out image.png | folder] [--clip] [--pin] [--wait] [--once] [--json]\n", false);
         return OK;
     }
-    if (eq(cmd,L"update")) {
-        bool install = false, done = false;
-        for (int i=2; i<argc; ++i) {
-            if (eq(av[i],L"--install")) install = true;
-            else if (!eq(av[i],L"--json")) return BAD_ARGUMENT;
-        }
+    snip_command_t input;
+    if (!snip_core_parse_command(argc, (const wchar_t *const *)av, &input)) return BAD_ARGUMENT;
+    if (input.verb == SNIP_CMD_UPDATE) {
+        bool install = input.install, done = false;
         char tag[24] = {0};
         DWORD status = win_update_cli(install, tag, &done);
         const char *state = !status ? "portable" : status == SNIP_UPDATE_AVAILABLE ? "newer" :
@@ -179,47 +152,16 @@ static int parse(int argc, wchar_t **av) {
         print_line(reply, false);
         return OK;
     }
-    client.verb = choice(cmd, L"start\0status\0quit\0settings\0capture\0pin\0pick\0ocr\0") + 1;
-    /* The 1.x preferences process reopens this page after an upgrade. */
-    if (eq(cmd, L"--settings")) client.verb = SETTINGS;
-    if (eq(cmd,L"exit")) client.verb = QUIT;
-    if (eq(cmd,L"--once")) {
-        client.verb = CAPTURE;
-        client.flags |= ONCE;
+    client.verb = input.verb;
+    client.flags |= input.flags;
+    client.page = input.page;
+    if (input.verb == SNIP_CMD_START) {
+        for (int k = 0; k < SNIP_HOTKEY_COUNT; ++k)
+            if (input.keys[k] && !win_utf8(av[input.keys[k]], client.keys[k], sizeof(client.keys[k]))) return BAD_ARGUMENT;
+    } else {
+        client.rect = input.rect;
+        if (input.path && !resolve_image(av[input.path])) return BAD_ARGUMENT;
     }
-    bool bare = !client.verb && *cmd == L'-';
-    if (bare) client.verb = START;
-    if (!client.verb) return BAD_ARGUMENT;
-    for (int i = bare ? 1 : 2; i < argc; ++i) {
-        const wchar_t *arg = av[i];
-        if (eq(arg,L"--json")) client.flags |= JSON;
-        else if (client.verb == START && eq(arg,L"--gdi")) client.flags |= FORCE_GDI;
-        else if (client.verb == START && eq(arg,L"--dxgi")) client.flags |= FORCE_DXGI;
-        else if (client.verb == START && i+1 < argc && override_key(arg, av[i+1])) ++i;
-        else if (client.verb == PIN && !client.path[0]) {
-            if (!resolve_image(arg)) return BAD_ARGUMENT;
-        }
-        else if (client.verb == OCR && eq(arg,L"--copy")) client.verb = COPY_OCR;
-        else if (client.verb == SETTINGS && i == 2) {
-            int j = choice(arg, L"general\0capture\0pin\0record\0picker\0ocr\0hotkeys\0"
-                                L"advanced\0update\0about\0ocr-install\0");
-            if (j < 0) return BAD_ARGUMENT;
-            client.page = j == 7 ? 0 : j;
-        } else if (client.verb != CAPTURE) return BAD_ARGUMENT;
-        else if (eq(arg,L"--clip")) client.flags |= CLIP;
-        else if (eq(arg,L"--pin")) client.flags |= AS_PIN;
-        else if (eq(arg,L"--wait")) client.flags |= WAIT;
-        else if (eq(arg,L"--once")) client.flags |= ONCE;
-        else if (eq(arg,L"--full")) client.flags |= FULL;
-        else if (eq(arg,L"--rect") && i+1<argc && !(client.flags & REGION)) {
-            if (!parse_rect(av[++i], &client.rect)) return BAD_ARGUMENT;
-            client.flags |= REGION;
-        } else if (eq(arg,L"--out") && i+1<argc && !client.path[0]) {
-            if (!resolve_image(av[++i])) return BAD_ARGUMENT;
-        } else return BAD_ARGUMENT;
-    }
-    if ((client.flags & (FULL|REGION)) == (FULL|REGION) || (client.flags & BACKEND) == BACKEND) return BAD_ARGUMENT;
-    if (client.verb == CAPTURE && !client.path[0] && !(client.flags & AS_PIN)) client.flags |= CLIP;
     return -1;
 }
 

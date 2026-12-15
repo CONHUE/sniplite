@@ -91,7 +91,7 @@ typedef struct {
     HBITMAP back_dib;
     snip_rect_t patches[96];
     unsigned patch_count;
-    HWND overlay_hwnd;
+    HWND overlay_hwnd, paint_hwnd;
     int32_t display_index;
     wchar_t high_surrogate;
     bool dragging, staged, primed, text_input, composing, read_failed;

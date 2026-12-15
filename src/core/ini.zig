@@ -5,8 +5,9 @@
 //
 
 const std = @import("std");
+const types = @import("../platform/platform.zig");
 const config = @import("config.zig");
-const annotation = @import("annotation.zig");
+const tools = @import("../editor/tools.zig");
 const Config = config.Config;
 const Text = []const u8;
 const eq = std.ascii.eqlIgnoreCase;
@@ -15,7 +16,7 @@ const bom = "\xef\xbb\xbf";
 const languages = [_]Text{ "auto", "en", "zh-CN", "zh-TW", "ja", "ko", "fr", "de", "es" };
 const themes = [_]Text{ "auto", "light", "dark" };
 const detects = [_]Text{ "controls", "windows", "elements" };
-const formats = [_]Text{ "mp4", "gif", "wmv" };
+const formats = config.RecFormat.names;
 const quality = [_]Text{ "auto", "small", "high", "custom" };
 const audio = [_]Text{ "off", "system", "mic", "both" };
 const patterns = [_]Text{ "solid", "dashed", "dotted" };
@@ -98,7 +99,7 @@ const flags = [_]struct { Key, Text }{
 const hk = std.meta.fieldNames(Key).len;
 const bind = hk + hotkeys.len;
 const swatch = bind + config.EDITOR_COUNT;
-const count = swatch + @import("types.zig").PALETTE_SIZE;
+const count = swatch + types.PALETTE_SIZE;
 // Pack the key names once. Small offsets replace two machine words and a
 // relocation per key, including every editor binding and colour swatch.
 const names = blk: {
@@ -187,10 +188,10 @@ fn choice(value: Text, words: []const Text, preview: bool) ?u8 {
 
 fn style_bit(key: Key) u8 {
     return switch (key) {
-        .tool_text_bold => annotation.TEXT_BOLD,
-        .tool_text_italic => annotation.TEXT_ITALIC,
-        .tool_text_outline => annotation.TEXT_OUTLINE,
-        else => annotation.TEXT_SHADOW,
+        .tool_text_bold => tools.TEXT_BOLD,
+        .tool_text_italic => tools.TEXT_ITALIC,
+        .tool_text_outline => tools.TEXT_OUTLINE,
+        else => tools.TEXT_SHADOW,
     };
 }
 
@@ -234,7 +235,6 @@ fn apply(cfg: *Config, id: u8, value: Text, preview: bool) void {
         @field(cfg, flag[1]) = boolean(value, preview);
         return;
     };
-    const win = @import("builtin").os.tag == .windows;
     switch (key) {
         .lang => cfg.language = @fromBackingInt(choice(value, &languages, preview) orelse 0),
         .theme => cfg.theme = @fromBackingInt(choice(value, &themes, preview) orelse return),
@@ -253,8 +253,8 @@ fn apply(cfg: *Config, id: u8, value: Text, preview: bool) void {
         .capture => cfg.capture_gdi = if (preview) boolean(value, true) else eq(value, "gdi"),
         .image_format => cfg.default_format = if (eq(value, "jpg") or eq(value, "jpeg") or eq(value, "1")) .jpeg else .png,
         .rec_format => {
-            const format = choice(value, &formats, preview) orelse return;
-            if (win or format != 2) cfg.rec_format = @fromBackingInt(format);
+            const container = choice(value, &formats, preview) orelse return;
+            cfg.rec_format = config.RecFormat.from_index(@intCast(container)) orelse return;
         },
         .rec_audio => cfg.rec_audio = choice(value, &audio, preview) orelse return,
         .rec_quality => cfg.rec_quality = @fromBackingInt(choice(value, &quality, preview) orelse return),
@@ -320,7 +320,7 @@ fn digit(b: bool) Text {
 fn render(cfg: *const Config, id: usize, buf: *[32]u8) ?Text {
     if (id >= swatch or id == @backingInt(Key.tool_text_outline_color)) {
         const color = if (id >= swatch) cfg.palette[id - swatch] else cfg.text_outline_color;
-        buf[0..6].* = @import("pixel.zig").hex_rgb(color);
+        buf[0..6].* = @import("../graphics/pixel.zig").hex_rgb(color);
         return buf[0..6];
     }
     if (id >= bind) return cfg.editor_keys[id - bind].label(buf);
@@ -585,4 +585,8 @@ pub fn merge(cfg: *const Config, baseline: ?*const Config, original: Text, buf: 
     }
     try out.add(text[s.end..]);
     return out.buf[0..out.len];
+}
+
+pub fn format(cfg: *const Config, buf: []u8) !Text {
+    return merge(cfg, null, "", buf);
 }

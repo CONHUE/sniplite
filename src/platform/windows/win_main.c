@@ -498,6 +498,18 @@ static bool win_quick_save(bool window_only) {
     return snip_core_quick_save_area((snip_rect_t){box.left, box.top, box.right, box.bottom});
 }
 
+static void quick_save(bool window_only) {
+    if (!win_quick_save(window_only)) MessageBeep(MB_ICONWARNING);
+}
+
+static void pin_clipboard(void *ctx, bool notify_failure) {
+    if (!win_pin_open(ctx, NULL, NULL) && notify_failure) MessageBeep(MB_ICONWARNING);
+}
+
+static void close_pins(void *ctx) {
+    win_pin_close_all(ctx);
+}
+
 enum {
     TM_CAPTURE = 1, TM_PREFS, TM_QUIT, TM_PICKER, TM_PIN, TM_TOGGLE, TM_RECORD,
     TM_PAUSE, TM_STOP, TM_CLOSE_PINS, TM_GIF, TM_KEYS, TM_DISABLE
@@ -555,7 +567,8 @@ static void tray_menu(HWND hwnd, WPARAM position) {
     tray_item(menu, TM_GIF, WL_RECORD_GIF, -1, idle && !rec);
     tray_item(menu, TM_RECORD, WL_RECORD_SCREEN, SNIP_HOTKEY_RECORD, idle && !rec);
     if (rec > 0) {
-        win_append_menu(menu, MF_STRING, TM_PAUSE, rec == 2 ? WL_RESUME_RECORDING : WL_PAUSE_RECORDING);
+        if (rec != SNIP_REC_STOP_ONLY)
+            win_append_menu(menu, MF_STRING, TM_PAUSE, rec == SNIP_REC_CAN_RESUME ? WL_RESUME_RECORDING : WL_PAUSE_RECORDING);
         win_append_menu(menu, MF_STRING, TM_STOP, WL_STOP_RECORDING);
     }
     HMENU pins = g_win_ctx.pin_count ? CreatePopupMenu() : NULL;
@@ -580,17 +593,17 @@ static void tray_menu(HWND hwnd, WPARAM position) {
     DestroyMenu(menu);
     switch (cmd) {
         case TM_CAPTURE: SetTimer(hwnd, TIMER_MENU_CAPTURE, 200, NULL); break;
-        case TM_PIN: if (!win_pin_open(&g_win_ctx, NULL, NULL)) MessageBeep(MB_ICONWARNING); break;
+        case TM_PIN: snip_core_on_action(SNIP_ACTION_PIN_CLIPBOARD); break;
         case TM_PICKER: snip_core_on_action(SNIP_ACTION_COLOR_PICK); break;
-        case TM_GIF: if (!win_record_state()) snip_core_capture_gif(); break;
-        case TM_RECORD: if (!win_record_state()) snip_core_on_hotkey(SNIP_HOTKEY_RECORD); break;
+        case TM_GIF: snip_core_on_action(SNIP_ACTION_RECORD_GIF); break;
+        case TM_RECORD: snip_core_on_action(SNIP_ACTION_RECORD_SCREEN); break;
         case TM_PAUSE:
             if (rec == win_record_state()) win_record_command(false);
             break;
         case TM_STOP: win_record_command(true); break;
         case TM_TOGGLE: snip_core_on_action(SNIP_ACTION_TOGGLE_PINS); break;
         case TM_CLOSE_PINS:
-            win_pin_close_all(&g_win_ctx);
+            snip_core_on_action(SNIP_ACTION_CLOSE_PINS);
             break;
         case TM_KEYS:
         case TM_PREFS:
@@ -670,16 +683,25 @@ static LRESULT CALLBACK daemon_wnd_proc(HWND hwnd, UINT msg, WPARAM wparam, LPAR
         return 0;
     }
     if (msg == WM_HOTKEY) {
+        // The foreground overlay only exists after the desktop has been
+        // frozen. Deliver an earlier Esc through the same key handler.
+        enum { OPENING_ESC = 0x534e };
+        if (wparam == OPENING_ESC) {
+            if (snip_core_is_capturing()) {
+                snip_key_event_t esc = {0, SNIP_KEY_ESCAPE, 0, true, VK_ESCAPE};
+                snip_core_on_key(&esc);
+            }
+            return 0;
+        }
         if (wparam < 1 || wparam > SNIP_HOTKEY_COUNT || snip_core_is_capturing()) return 0;
         if (g_foreground_hook) update_foreground(NULL);
         if (g_yielding) return 0;
         uint32_t slot = (uint32_t)wparam - 1;
         if (!g_registered[slot].key || key_code(g_registered[slot]) != (DWORD)lparam || win_pin_hotkey(&g_win_ctx, g_registered[slot])) return 0;
-        if (slot != SNIP_HOTKEY_RECORD || !win_record_state()) snip_core_on_hotkey(slot);
+        bool opening = slot == SNIP_HOTKEY_CAPTURE && RegisterHotKey(hwnd, OPENING_ESC, MOD_NOREPEAT, VK_ESCAPE);
+        snip_core_on_hotkey(slot);
+        if (opening) UnregisterHotKey(hwnd, OPENING_ESC);
         if (slot == SNIP_HOTKEY_OCR || slot == SNIP_HOTKEY_OCR_COPY) win_ocr_prepare(&g_win_ctx);
-        if (slot == SNIP_HOTKEY_PIN) win_pin_open(&g_win_ctx, NULL, NULL);
-        else if ((slot == SNIP_HOTKEY_QUICK || slot == SNIP_HOTKEY_WINDOW) &&
-                 !win_quick_save(slot == SNIP_HOTKEY_WINDOW)) MessageBeep(MB_ICONWARNING);
         return 0;
     }
     if (msg == WM_TRAY_ICON) {
@@ -784,6 +806,9 @@ int WINAPI WinMain(HINSTANCE instance, HINSTANCE prev, LPSTR cmdline, int show) 
     plat.long_capture_start = win_long_capture_start;
     plat.record_start = win_record_start;
     plat.record_state = win_record_state;
+    plat.quick_save = quick_save;
+    plat.pin_clipboard = pin_clipboard;
+    plat.pin_close_all = close_pins;
     plat.choose_color = win_choose_color;
     plat.confirm_exit = win_confirm_exit;
     plat.hdr_output = win_hdr_output;

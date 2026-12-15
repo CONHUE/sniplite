@@ -13,6 +13,32 @@
 extern "C" {
 #endif
 
+#define SNIP_HOTKEY_COUNT 11
+
+/* A parsed command borrows the host's argument vector. Zero means absent.
+ * Keep wire layouts and native path validation in the platform adapters. */
+enum {
+    SNIP_CMD_START = 1, SNIP_CMD_STATUS, SNIP_CMD_QUIT, SNIP_CMD_SETTINGS,
+    SNIP_CMD_CAPTURE, SNIP_CMD_PIN, SNIP_CMD_PICK, SNIP_CMD_OCR, SNIP_CMD_COPY_OCR, SNIP_CMD_UPDATE
+};
+enum {
+    SNIP_ARG_FULL = 1, SNIP_ARG_REGION = 2, SNIP_ARG_CLIP = 4, SNIP_ARG_PIN = 8,
+    SNIP_ARG_ONCE = 16, SNIP_ARG_WAIT = 32, SNIP_ARG_GDI = 128, SNIP_ARG_DXGI = 256
+};
+typedef struct {
+    uint8_t verb, page;
+    uint16_t flags;
+    int32_t path;
+    snip_rect_t rect;
+    int32_t keys[SNIP_HOTKEY_COUNT];
+    bool install;
+} snip_command_t;
+#ifdef _WIN32
+bool snip_core_parse_command(int argc, const wchar_t *const *argv, snip_command_t *out);
+#else
+bool snip_core_parse_command(int argc, const char *const *argv, snip_command_t *out);
+#endif
+
 /* Initialize the shared core with the active platform vtable and CPU dispatch. */
 bool snip_core_init(const snip_platform_t *platform);
 
@@ -152,24 +178,68 @@ void snip_core_dim_row(uint32_t *dst, const uint32_t *src, size_t count);
 void snip_core_blend_layer(uint32_t *dst, size_t pitch, const uint32_t *src, size_t stride,
                           size_t w, size_t h, uint32_t color, uint8_t opacity);
 
+enum { REC_FORMAT_MP4 = 0, REC_FORMAT_GIF = 1, REC_FORMAT_WMV = 2 };
+
 /* The same measured recording controls drive hit-testing and painting. */
 typedef struct {
     int32_t width, height, format, fps, audio, seconds, countdown, hover;
-    bool cursor, clicks, live, paused, muted, finishing;
+    bool cursor, clicks, live;
+    uint8_t phase;
+    bool muted, pending;
     bool dim_dot, audio_lost;
     int32_t pressed, missing_audio;
     uint64_t file_bytes;
     int32_t other_fps, saved_countdown;
     bool format_changed;
+    int32_t quality, kbps;
+    struct {
+        uint64_t origin, paused_at, deadline;
+        int32_t remaining;
+        uint32_t next_ms;
+    } clock;
 } snip_record_bar_t;
+enum {
+    SNIP_REC_IDLE, SNIP_REC_COUNTDOWN, SNIP_REC_PREPARING, SNIP_REC_RECORDING,
+    SNIP_REC_PAUSED, SNIP_REC_FINALIZING, SNIP_REC_RECOVERING
+};
 enum {
     SNIP_REC_FORMAT = 1, SNIP_REC_FPS, SNIP_REC_AUDIO, SNIP_REC_CURSOR,
     SNIP_REC_CLICK, SNIP_REC_TIMER, SNIP_REC_START, SNIP_REC_CANCEL,
     SNIP_REC_MUTE, SNIP_REC_PAUSE, SNIP_REC_DISCARD, SNIP_REC_STOP
 };
+/* Top-left physical pixels. Edges L/T/R/B use bits 1/2/4/8, all four move. */
+snip_rect_t snip_core_record_drag(const snip_record_bar_t *bar, snip_rect_t initial,
+                                  snip_rect_t screen, int32_t edges, int32_t dx, int32_t dy);
+snip_size_t snip_core_record_dimensions(int32_t width, int32_t height, bool gif);
 void snip_core_record_init(snip_record_bar_t *bar, bool as_gif);
-/* Apply shared control rules before executing native effects. */
-bool snip_core_record_action(snip_record_bar_t *bar, int32_t control, bool counting);
+/* Control IDs are inputs. These are the only native effects to execute. */
+enum {
+    SNIP_FX_IGNORE, SNIP_FX_REDRAW, SNIP_FX_LAYOUT, SNIP_FX_CURSOR,
+    SNIP_FX_MUTE, SNIP_FX_COUNTDOWN, SNIP_FX_START, SNIP_FX_START_COUNTED,
+    SNIP_FX_PAUSE_STREAM, SNIP_FX_RESUME_STREAM, SNIP_FX_DISCARD, SNIP_FX_SAVE
+};
+enum { SNIP_TICK_IDLE, SNIP_TICK_REDRAW, SNIP_TICK_MEASURE, SNIP_TICK_BEGIN };
+bool snip_core_record_audio(snip_record_bar_t *bar, int32_t active, int32_t interrupted);
+/* A zero hit means background. Release on zero to cancel a press. */
+typedef struct {
+    int32_t action;
+    bool hint, redraw;
+} snip_record_pointer_t;
+snip_record_pointer_t snip_core_record_pointer(snip_record_bar_t *bar, snip_pointer_kind_t kind, int32_t hit);
+int32_t snip_core_record_action(snip_record_bar_t *bar, int32_t control, uint64_t now_ms);
+/* Acknowledge pause/resume on the UI thread. Ignore stale replies after finish. */
+bool snip_core_record_ack(snip_record_bar_t *bar, bool ok, uint64_t now_ms);
+/* The UTF-8 title borrows the catalog or the caller's buffer. */
+const char *snip_core_record_notice(char buf[256], bool interrupted, int32_t active, int32_t missing, int32_t lost);
+const char *snip_core_record_extension(const snip_record_bar_t *bar);
+uint32_t snip_core_record_bitrate(const snip_record_bar_t *bar);
+bool snip_core_record_recovering(snip_record_bar_t *bar, bool lost);
+bool snip_core_record_started(snip_record_bar_t *bar, uint64_t now_ms);
+bool snip_core_record_finish(snip_record_bar_t *bar);
+int32_t snip_core_record_tick(snip_record_bar_t *bar, uint64_t now_ms);
+/* A positive status allows Stop. Zero is reserved for an absent session. */
+enum { SNIP_REC_BUSY = -1, SNIP_REC_CAN_PAUSE = 1, SNIP_REC_CAN_RESUME, SNIP_REC_STOP_ONLY };
+int32_t snip_core_record_status(const snip_record_bar_t *bar);
 void snip_core_record_remember(const snip_record_bar_t *bar);
 snip_size_t snip_core_record_size(const snip_record_bar_t *bar, float scale);
 const char *snip_core_record_hint(const snip_record_bar_t *bar, float scale, bool shortcut, int32_t *center);
@@ -188,7 +258,6 @@ void snip_core_pin_default(bool top);
 bool snip_core_pin_ocr(const uint32_t *pixels, int32_t width, int32_t height);
 
 /* Shared live settings for native OS integration. */
-#define SNIP_HOTKEY_COUNT 11
 #define SNIP_HOTKEY_CAPTURE 0
 #define SNIP_HOTKEY_QUICK 2
 #define SNIP_HOTKEY_PIN 3
@@ -237,6 +306,7 @@ const char *snip_core_last_dir(void);
 void snip_core_set_last_dir(const char *path);
 const char *snip_core_output_dir(bool recording);
 bool snip_core_set_output_dir(bool recording, const char *path);
+bool snip_core_file_suffix(uint32_t index, char out[5]);
 bool snip_core_file_stem(const uint16_t date[6], char *out, size_t capacity);
 void snip_core_bgra_to_bgr24(uint8_t *dst, const uint32_t *src, size_t count);
 bool snip_core_override_hotkeys(const char keys[SNIP_HOTKEY_COUNT][32]);
@@ -320,8 +390,17 @@ bool snip_core_stitch_preview(uint32_t *out_bgra, int32_t thumb_w, int32_t thumb
 
 /* Streaming GIF89a screen recording session controlled by the platform host. */
 bool snip_core_rec_begin(int32_t width, int32_t height, int32_t fps);
+void snip_core_click_ring(uint32_t *pixels, int32_t w, int32_t h, float x, float y, float age_ms, float scale, bool right);
+enum { SNIP_GIF_MAP_SIZE = 32768 + 256 };
+void snip_gif_palette(uint32_t colors[256], uint32_t samples, uint8_t *map);
+void snip_gif_tile(const uint32_t colors[256], const uint8_t *map, const uint32_t *pixels, uint32_t stride,
+                   uint32_t left, uint32_t top, uint32_t width, uint32_t height, uint8_t *dst);
+bool snip_record_diff(const uint32_t *a, const uint32_t *b, uint32_t w, uint32_t h, snip_rect_t *dirty);
+bool snip_core_rec_delta(const uint32_t *pixels, int32_t stride, const uint32_t *previous, int32_t previous_stride);
 bool snip_core_rec_feed(const uint32_t *frame_bgra, int32_t stride_pixels);
-void snip_core_rec_delay(uint32_t delay_cs);
+/* Drain continuation frames with flush=false before emitting the last delay. */
+uint16_t snip_gif_delay(uint64_t *written_cs, double end_ms, bool flush);
+bool snip_core_rec_flush_at(void *stream, double end_ms, bool final);
 /* Stream completed frames to a host-owned FILE. A final flush ends the session. */
 bool snip_core_rec_flush(void *stream, bool final);
 bool snip_core_rec_finish_file(const char *path_utf8);

@@ -243,6 +243,7 @@ rec_aud_both	Both	全部	全部	両方	모두	Les deux	Beide	Ambos
 rec_pause	Pause  Ctrl+Shift+P	暂停  Ctrl+Shift+P	暫停  Ctrl+Shift+P	一時停止  Ctrl+Shift+P	일시 정지  Ctrl+Shift+P	Pause  Ctrl+Shift+P	Pause  Ctrl+Shift+P	Pausar  Ctrl+Shift+P
 rec_resume	Resume  Ctrl+Shift+P	继续  Ctrl+Shift+P	繼續  Ctrl+Shift+P	再開  Ctrl+Shift+P	재개  Ctrl+Shift+P	Reprendre  Ctrl+Shift+P	Fortsetzen  Ctrl+Shift+P	Reanudar  Ctrl+Shift+P
 rec_aud_missing	Unavailable: %s   Recording audio: %s	无法采集：%s　实际录音：%s	無法擷取：%s　實際錄音：%s	取得不可：%s　録音：%s	사용 불가: %s   녹음: %s	Indisponible : %s   Audio enregistré : %s	Nicht verfügbar: %s   Audioaufnahme: %s	No disponible: %s   Audio grabado: %s
+rec_aud_gap	Audio gap: %s   Recording: %s	录音有缺失：%s　当前录音：%s	錄音有缺失：%s　目前錄音：%s	音声に欠落：%s　録音中：%s	녹음 누락: %s   녹음 중: %s	Coupure : %s   Audio actuel : %s	Tonlücke: %s   Aufnahme: %s	Corte de audio: %s   Grabando: %s
 rec_aud_lost	Audio lost: %s   Now recording: %s	音源中断：%s　当前录音：%s	音源中斷：%s　目前錄音：%s	音声が中断：%s　現在の録音：%s	음원 중단: %s   현재 녹음: %s	Audio interrompu : %s   Audio restant : %s	Audio unterbrochen: %s   Verbleibend: %s	Audio interrumpido: %s   Audio restante: %s
 p_gestures	Navigation and mouse gestures	固定操作与鼠标手势	固定操作與滑鼠手勢	基本操作とマウス操作	탐색 및 마우스 조작	Navigation et gestes	Navigation und Mausgesten	Navegación y gestos
 sc_window	Select a whole window	选中整个窗口	選取整個視窗	ウィンドウ全体を選択	창 전체 선택	Sélectionner une fenêtre	Ganzes Fenster wählen	Seleccionar una ventana
@@ -269,3 +270,7 @@ sc_nudge10	Move by ten pixels	挪十个像素	移動十個像素	10 ピクセル
 k_shift_same	The same with Shift	同时按住 Shift	同時按住 Shift	Shift を押しながら	Shift를 누른 채	Les mêmes avec Shift	Dieselben mit Shift	Las mismas con Shift
 number_hint	Number (type a note, double-click to renumber)	序号（直接输入注释，双击改号）	序號（直接輸入註解，按兩下改號）	番号（入力で注釈、ダブルクリックで番号変更）	번호 (입력으로 주석 추가, 두 번 클릭해 번호 변경)	Numéro (saisir une note, double-clic pour renuméroter)	Nummer (Notiz eingeben, Doppelklick zum Ändern der Zahl)	Número (escribe una nota o haz doble clic para renumerar)
 text_hint	Text (Enter for a new line, drag a corner to resize)	文字（Enter 换行，拖动角点缩放）	文字（Enter 換行，拖曳角點縮放）	テキスト（Enter で改行、角をドラッグして拡大縮小）	텍스트 (Enter로 줄 바꿈, 모서리를 끌어 크기 조절)	Texte (Entrée pour une nouvelle ligne, tirer un coin pour redimensionner)	Text (Enter für Zeilenumbruch, an einer Ecke ziehen zum Skalieren)	Texto (Enter para una nueva línea, arrastra una esquina para ajustar el tamaño)
+rec_saved_gap	%s (partial audio: %s)	%s（部分录音：%s）	%s（部分錄音：%s）	%s（音声の一部のみ：%s）	%s (일부만 녹음: %s)	%s (audio partiel : %s)	%s (Teilaufnahme: %s)	%s (audio parcial: %s)
+rec_saved_audio	%s (audio: %s)	%s（音轨：%s）	%s（音軌：%s）	%s（音声：%s）	%s (오디오: %s)	%s (audio : %s)	%s (Audio: %s)	%s (audio: %s)
+rec_saved	Recording saved	录屏已保存	螢幕錄影已儲存	録画を保存しました	녹화 저장됨	Enregistrement sauvegardé	Aufnahme gespeichert	Grabación guardada
+rec_interrupted	Recording interrupted. Clip saved	录屏中断，已保存录制内容	錄影中斷，已儲存錄製內容	録画が中断されました。録画済みの映像を保存しました	녹화가 중단되어 녹화한 영상을 저장했습니다	Enregistrement interrompu. Vidéo enregistrée	Aufnahme unterbrochen. Video gespeichert	Grabación interrumpida. Vídeo guardado

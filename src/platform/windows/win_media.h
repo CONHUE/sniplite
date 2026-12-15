@@ -80,37 +80,38 @@ typedef struct HdrTransfer HdrTransfer;
 bool shot_scrgb_to_bgra(HdrTransfer **table, uint32_t *dst, int stride, const void *src,
                         UINT pitch, int w, int h, UINT white);
 
-enum { REC_FORMAT_MP4, REC_FORMAT_WMV, REC_FORMAT_GIF, REC_FORMAT_COUNT };
 enum { REC_AUD_OFF = 0, REC_AUD_SYS = 1, REC_AUD_MIC = 2, REC_AUD_BOTH = REC_AUD_SYS | REC_AUD_MIC, REC_AUD_COUNT };
-enum { REC_QUALITY_AUTO, REC_QUALITY_SMALL, REC_QUALITY_HIGH, REC_QUALITY_CUSTOM, REC_QUALITY_COUNT };
-enum { REC_MIN_KBPS = 500, REC_MAX_KBPS = 100000 };
 typedef struct {
-    int fps, quality, kbps;
+    int fps;
+    uint32_t bitrate;
 } RecOptions;
+#define REC_WM_RECOVERY (WM_APP + 23)
 #define REC_WM_STARTED (WM_APP + 20)
 #define REC_WM_AUDIO_LOST (WM_APP + 21) /* cumulative lost sources, remaining sources */
 /* NV12 video needs even dimensions. GIF covers every pixel of the selection. */
 static inline RECT rec_format_region(RECT selected, int format)
 {
-    if (format != REC_FORMAT_GIF) {
-        selected.right -= (selected.right - selected.left) & 1;
-        selected.bottom -= (selected.bottom - selected.top) & 1;
-    }
+    snip_size_t size = snip_core_record_dimensions(selected.right - selected.left, selected.bottom - selected.top,
+                                                    format == REC_FORMAT_GIF);
+    selected.right = selected.left + size.width;
+    selected.bottom = selected.top + size.height;
     return selected;
 }
 
 typedef struct {
     int requested_audio, active_audio, lost_audio;
-    bool tag_hd_mp4;
+    bool tag_hd_mp4, interrupted;
 } RecOutput;
 
 typedef struct {
     RECT region;
     WCHAR path[2 * MAX_PATH + 48];
+    float scale;           /* toolbar, cursor and click effects on the recording display */
     int format;            /* REC_FORMAT_MP4 / WMV / GIF */
-    RecOptions options;    /* fps, quality, kbps */
+    RecOptions options;    /* resolved by the shared session */
     int audio;             /* REC_AUD_* (effective for MP4) */
     bool click_fx;
+    HANDLE begin;          /* countdown over, safe to open capture devices */
     volatile LONG *cursor; /* live toggle */
     volatile LONG *mute;   /* live toggle */
     volatile LONG64 *origin; /* signed screen x/y, read together between frames */

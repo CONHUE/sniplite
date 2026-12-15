@@ -331,6 +331,33 @@ int macos_desktop_layout(NSArray<NSScreen *> *screens, snip_rect_t *pixels) {
     return n;
 }
 
+/* Keep the same front-to-back order as the frozen desktop. Floating
+ * panels, sheets and our own pins also obscure windows below them. */
+typedef struct snap_window {
+    CGRect frame;
+    CGWindowID id;
+    pid_t pid;
+} SnapWindow;
+
+static void cache_snap_windows(macos_context_t *mac, NSArray *windows) {
+    free(mac->snap_windows);
+    mac->snap_count = 0;
+    mac->snap_windows = calloc(windows.count, sizeof(SnapWindow));
+    if (!mac->snap_windows) return;
+    for (NSDictionary *info in windows) {
+        NSNumber *alpha = info[(__bridge NSString *)kCGWindowAlpha];
+        if ((alpha && alpha.doubleValue <= 0) || [info[(__bridge NSString *)kCGWindowLayer] intValue] < 0) continue;
+        NSDictionary *bounds = info[(__bridge NSString *)kCGWindowBounds];
+        CGRect frame;
+        if (!bounds || !CGRectMakeWithDictionaryRepresentation((__bridge CFDictionaryRef)bounds, &frame) ||
+            CGRectIsEmpty(frame)) continue;
+        mac->snap_windows[mac->snap_count++] = (SnapWindow){
+            frame, [info[(__bridge NSString *)kCGWindowNumber] unsignedIntValue],
+            [info[(__bridge NSString *)kCGWindowOwnerPID] intValue]
+        };
+    }
+}
+
 /* Capture every active display and open overlays only for interactive sessions. */
 bool macos_capture_begin(void *ctx, snip_display_list_t *out_displays) {
     assert(ctx != NULL);
@@ -375,6 +402,13 @@ bool macos_capture_begin(void *ctx, snip_display_list_t *out_displays) {
         SCDisplay *target = filtered ? match_display(sc_content, shot->display) : nil;
         shot->read = request_shot(shot, target, hdr);
     }
+
+    /* AppKit activation can dismiss popovers or reorder a floating window.
+     * Take the list while the image requests are in flight, before activation. */
+    NSArray *windows = nil;
+    if (!direct && !picker_mode && mac->snap_queue)
+        windows = CFBridgingRelease(CGWindowListCopyWindowInfo(
+            kCGWindowListOptionOnScreenOnly | kCGWindowListExcludeDesktopElements, kCGNullWindowID));
 
     int32_t count = 0;
     bool missing = false;
@@ -463,6 +497,7 @@ bool macos_capture_begin(void *ctx, snip_display_list_t *out_displays) {
     }
     out_displays->count = count;
     if (direct) return true;
+    if (windows) dispatch_async(mac->snap_queue, ^{ cache_snap_windows(mac, windows); });
     if (picker_mode == 2) {
         picker.display = -1;
         picker_timer = [NSTimer scheduledTimerWithTimeInterval:0.10 repeats:YES block:^(NSTimer *timer) {
@@ -534,8 +569,9 @@ void macos_capture_end(void *ctx) {
     /* This serial queue owns the snapshot. Discard it after older queries
      * and before any query for the next capture, without waiting for AX. */
     if (mac->snap_queue) dispatch_async(mac->snap_queue, ^{
-        if (mac->snap_windows) CFRelease(mac->snap_windows);
+        free(mac->snap_windows);
         mac->snap_windows = NULL;
+        mac->snap_count = 0;
     });
     macos_overlay_close(mac);
     [picker_timer invalidate];
@@ -588,9 +624,37 @@ static snip_rect_t cg_rect_to_display_pixels(CGRect global_rect,
     return r;
 }
 
+/* AX identifies a window by accessibility object, not CGWindowID.
+ * Match its full Quartz frame before any display clipping. Two windows
+ * of the same app at the same coordinates cannot safely be distinguished. */
+static bool same_window_frame(CGRect a, CGRect b) {
+    return fabs(CGRectGetMinX(a) - CGRectGetMinX(b)) <= 1 &&
+           fabs(CGRectGetMinY(a) - CGRectGetMinY(b)) <= 1 &&
+           fabs(CGRectGetMaxX(a) - CGRectGetMaxX(b)) <= 1 &&
+           fabs(CGRectGetMaxY(a) - CGRectGetMaxY(b)) <= 1;
+}
+
+static SnapWindow snap_front(const SnapWindow *windows, size_t count, CGPoint point) {
+    for (size_t i = 0; i < count; i++) {
+        SnapWindow front = windows[i];
+        if (!CGRectContainsPoint(front.frame, point)) continue;
+        for (size_t j = i + 1; j < count; j++) {
+            if (windows[j].pid == front.pid && windows[j].id != front.id &&
+                same_window_frame(windows[j].frame, front.frame)) {
+                front.pid = 0; // Window preview only.
+                break;
+            }
+        }
+        return front;
+    }
+    return (SnapWindow){0};
+}
+
 /* Fetch geometry, role and parent in one cross-process call per level.
  * Individual unsupported attributes may be CFNull or AX error values. */
-static AXUIElementRef ax_read_parent(AXUIElementRef element, CFArrayRef keys, bool controls, CGRect *rect) {
+static AXUIElementRef ax_read_parent(AXUIElementRef element, CFArrayRef keys, bool controls,
+                                      CGRect *rect, bool *is_window) {
+    *is_window = false;
     CFArrayRef values = NULL;
     *rect = CGRectZero;
     AXUIElementSetMessagingTimeout(element, 0.2f);
@@ -601,6 +665,7 @@ static AXUIElementRef ax_read_parent(AXUIElementRef element, CFArrayRef keys, bo
         CFTypeRef size = CFArrayGetValueAtIndex(values, 1);
         CFTypeRef role = CFArrayGetValueAtIndex(values, 2);
         CFTypeRef parent = CFArrayGetValueAtIndex(values, 3);
+        *is_window = CFEqual(role, kAXWindowRole);
         bool allowed = !controls || (CFGetTypeID(role) == CFStringGetTypeID() &&
             !CFEqual(role, kAXStaticTextRole) && !CFEqual(role, kAXImageRole) &&
             !CFEqual(role, kAXGroupRole) && !CFEqual(role, kAXApplicationRole));
@@ -610,7 +675,7 @@ static AXUIElementRef ax_read_parent(AXUIElementRef element, CFArrayRef keys, bo
             AXValueGetValue((AXValueRef)pos, kAXValueTypeCGPoint, &pt) &&
             AXValueGetValue((AXValueRef)size, kAXValueTypeCGSize, &sz) && sz.width >= 8 && sz.height >= 8)
             *rect = CGRectMake(pt.x, pt.y, sz.width, sz.height);
-        if (CFGetTypeID(parent) == AXUIElementGetTypeID() && parent != element)
+        if (!*is_window && CFGetTypeID(parent) == AXUIElementGetTypeID() && !CFEqual(parent, element))
             next = (AXUIElementRef)CFRetain(parent);
     }
     CFRelease(values);
@@ -634,6 +699,49 @@ static void push_unique_rect(SnapRects *list, snip_rect_t r) {
         if (!memcmp(&list->rects[i], &r, sizeof(r))) return;
     }
     list->rects[list->count++] = r;
+}
+
+/* A hit test is scoped to an app, which can own several overlapping
+ * windows. Do not publish any child until its window has been verified. */
+static void ax_snap_controls(macos_context_t *mac, int32_t gen, AXUIElementRef hit, SnapWindow front,
+                             CGPoint point, bool controls, SnapRects *results, CGRect screen_frame,
+                             CGFloat primary_h, float scale, int32_t max_w, int32_t max_h) {
+    pid_t pid;
+    if (AXUIElementGetPid(hit, &pid) || pid != front.pid) return;
+    const void *attrs[] = {kAXPositionAttribute, kAXSizeAttribute, kAXRoleAttribute, kAXParentAttribute};
+    CFArrayRef keys = CFArrayCreate(NULL, attrs, 4, NULL);
+    if (!keys) return;
+    SnapRects candidates = {0};
+    AXUIElementRef cur = (AXUIElementRef)CFRetain(hit);
+    for (int depth = 0; snap_current(mac, gen); depth++) {
+        /* A deep web view may not reach its window in the bounded walk. */
+        bool last = !cur || depth == SnapDepth;
+        if (last) {
+            if (cur) CFRelease(cur);
+            cur = NULL;
+            CFTypeRef owner = NULL;
+            if (!candidates.count || AXUIElementCopyAttributeValue(hit, kAXWindowAttribute, &owner) || !owner) break;
+            if (CFGetTypeID(owner) != AXUIElementGetTypeID()) {
+                CFRelease(owner);
+                break;
+            }
+            cur = (AXUIElementRef)owner;
+        }
+        CGRect rect;
+        bool is_window;
+        AXUIElementRef parent = ax_read_parent(cur, keys, controls, &rect, &is_window);
+        if (is_window && !AXUIElementGetPid(cur, &pid) && pid == front.pid && same_window_frame(rect, front.frame))
+            *results = candidates;
+        CFRelease(cur);
+        cur = parent;
+        if (is_window || last) break;
+        if (CGRectContainsPoint(rect, point)) {
+            rect = CGRectIntersection(front.frame, rect);
+            push_unique_rect(&candidates, cg_rect_to_display_pixels(rect, screen_frame, primary_h, scale, max_w, max_h));
+        }
+    }
+    if (cur) CFRelease(cur);
+    CFRelease(keys);
 }
 
 /* Query UI controls (via AXUIElement) and windows under cursor off the main thread. */
@@ -663,49 +771,25 @@ void macos_snap_query_async(void *ctx,
             return;
         }
 
-        if (!mac->snap_windows) {
-            mac->snap_windows = CGWindowListCopyWindowInfo(
-                kCGWindowListOptionOnScreenOnly | kCGWindowListExcludeDesktopElements, kCGNullWindowID);
-            if (!snap_current(mac, gen)) return;
-        }
-        NSArray *windows = (__bridge NSArray *)mac->snap_windows;
         CGFloat screen_top_cg = primary_h - (screen_frame.origin.y + screen_frame.size.height);
         CGPoint cg_pt = CGPointMake(screen_frame.origin.x + (CGFloat)point.x / scale,
                                     screen_top_cg + (CGFloat)point.y / scale);
 
-        pid_t front_pid = 0;
-        CGWindowID window_id = kCGNullWindowID;
-
-        /* 1. Walk visible windows front-to-back to find top owning app and window bounds. */
-        CGRect front = CGRectZero;
-        for (NSDictionary *info in windows) {
-            pid_t pid = [info[(__bridge NSString *)kCGWindowOwnerPID] intValue];
-            if (pid == getpid() || [info[(__bridge NSString *)kCGWindowLayer] intValue] != 0) continue;
-            CGRect bounds = CGRectZero;
-            CGRectMakeWithDictionaryRepresentation(
-                (__bridge CFDictionaryRef)info[(__bridge NSString *)kCGWindowBounds], &bounds);
-            if (CGRectContainsPoint(bounds, cg_pt) && bounds.size.width >= 16 && bounds.size.height >= 16) {
-                front_pid = pid;
-                window_id = [info[(__bridge NSString *)kCGWindowNumber] unsignedIntValue];
-                front = bounds;
-                break;
-            }
-        }
-
+        SnapWindow front = snap_front(mac->snap_windows, mac->snap_count, cg_pt);
         if (!snap_current(mac, gen)) return;
-        snip_rect_t window = cg_rect_to_display_pixels(front, screen_frame, primary_h, scale, max_w, max_h);
+        snip_rect_t window = cg_rect_to_display_pixels(front.frame, screen_frame, primary_h, scale, max_w, max_h);
         snip_rect_t display = {0, 0, max_w, max_h};
-        bool refine = mode != 1 && front_pid > 0 && AXIsProcessTrusted();
+        bool refine = mode != 1 && front.id && front.pid > 0 && front.pid != getpid() && AXIsProcessTrusted();
 
         /* A slow app must not delay the first highlight in another window.
          * Within one window keep the precise highlight until AX catches up. */
         dispatch_async(dispatch_get_main_queue(), ^{
             if (!snap_current(mac, gen)) return;
-            if (refine && mac->snap_window == window_id && mac->snap_display == display_index) return;
-            mac->snap_window = window_id;
+            if (refine && mac->snap_window == front.id && mac->snap_display == display_index) return;
+            mac->snap_window = front.id;
             mac->snap_display = display_index;
             SnapRects preview = {0};
-            if (front_pid) push_unique_rect(&preview, window);
+            push_unique_rect(&preview, window);
             push_unique_rect(&preview, display);
             callback(display_index, preview.rects, preview.count, user_data);
         });
@@ -715,7 +799,7 @@ void macos_snap_query_async(void *ctx,
         dispatch_async(mac->snap_ax_queue, ^{
             if (!snap_current(mac, gen)) return;
             SnapRects results = {0};
-            AXUIElementRef app = AXUIElementCreateApplication(front_pid);
+            AXUIElementRef app = AXUIElementCreateApplication(front.pid);
             AXUIElementRef cur = NULL;
             if (app) {
                 AXUIElementSetMessagingTimeout(app, 0.2f);
@@ -723,19 +807,9 @@ void macos_snap_query_async(void *ctx,
                 CFRelease(app);
             }
             if (cur) {
-                const void *attrs[] = {kAXPositionAttribute, kAXSizeAttribute, kAXRoleAttribute, kAXParentAttribute};
-                CFArrayRef keys = CFArrayCreate(NULL, attrs, 4, NULL);
-                for (int depth = 0; keys && cur && depth < SnapDepth && snap_current(mac, gen); depth++) {
-                    CGRect rect;
-                    AXUIElementRef parent = ax_read_parent(cur, keys, mode == 0, &rect);
-                    CFRelease(cur);
-                    cur = parent;
-                    if (!CGRectContainsPoint(rect, cg_pt)) continue;
-                    rect = CGRectIntersection(front, rect);
-                    push_unique_rect(&results, cg_rect_to_display_pixels(rect, screen_frame, primary_h, scale, max_w, max_h));
-                }
-                if (keys) CFRelease(keys);
-                if (cur) CFRelease(cur);
+                ax_snap_controls(mac, gen, cur, front, cg_pt, mode == 0, &results, screen_frame,
+                                 primary_h, scale, max_w, max_h);
+                CFRelease(cur);
             }
             if (!snap_current(mac, gen)) return;
             push_unique_rect(&results, window);

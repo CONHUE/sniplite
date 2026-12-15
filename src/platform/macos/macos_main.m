@@ -174,9 +174,16 @@ static void dispatch_hotkey(uint32_t token) {
     while (slot < SNIP_HOTKEY_COUNT && g_tokens[slot] != token) ++slot;
     if (slot == SNIP_HOTKEY_COUNT || !g_hotkeys[slot] || g_mac_ctx.capture_pending || snip_core_is_capturing()) return;
     if (macos_dialog_active() || macos_pin_hotkey(g_bindings[slot])) return;
-    if (slot != SNIP_HOTKEY_RECORD || !macos_record_state()) snip_core_on_hotkey(slot);
-    if (slot == SNIP_HOTKEY_PIN) macos_pin_clipboard(&g_mac_ctx);
-    else if (slot == SNIP_HOTKEY_QUICK || slot == SNIP_HOTKEY_WINDOW) macos_quick_save(slot == SNIP_HOTKEY_WINDOW);
+    snip_core_on_hotkey(slot);
+}
+
+static void pin_clipboard(void *ctx, bool notify_failure) {
+    (void)notify_failure;
+    macos_pin_clipboard(ctx);
+}
+
+static void close_pins(void *ctx) {
+    macos_pin_close_all(ctx);
 }
 
 /* Intercept special top-row events only for configured shortcuts. */
@@ -555,7 +562,7 @@ static NSString *menu_label(NSString *title, uint32_t slot) {
 
 - (void)onPinClipboard:(id)sender {
     (void)sender;
-    macos_pin_clipboard(&g_mac_ctx);
+    snip_core_on_action(SNIP_ACTION_PIN_CLIPBOARD);
 }
 
 - (void)onColorPick:(id)sender {
@@ -574,17 +581,17 @@ static NSString *menu_label(NSString *title, uint32_t slot) {
 
 - (void)onRecord:(id)sender {
     (void)sender;
-    if (!macos_record_state()) snip_core_on_hotkey(SNIP_HOTKEY_RECORD);
+    snip_core_on_action(SNIP_ACTION_RECORD_SCREEN);
 }
 
 - (void)onGif:(id)sender {
     (void)sender;
-    if (!macos_record_state()) snip_core_capture_gif();
+    snip_core_on_action(SNIP_ACTION_RECORD_GIF);
 }
 
 - (void)onClosePins:(id)sender {
     (void)sender;
-    macos_pin_close_all(&g_mac_ctx);
+    snip_core_on_action(SNIP_ACTION_CLOSE_PINS);
 }
 
 - (void)onShortcuts:(id)sender {
@@ -675,9 +682,10 @@ static NSString *menu_label(NSString *title, uint32_t slot) {
     [menu addItemWithTitle:macos_label("Record GIF") action:@selector(onGif:) keyEquivalent:@""].enabled = idle && !state;
     [menu addItemWithTitle:menu_label(macos_label("Record Screen"), SNIP_HOTKEY_RECORD) action:@selector(onRecord:) keyEquivalent:@""].enabled = idle && !state;
     if (state > 0) {
-        NSString *action = state == 2 ? macos_label("Resume Recording") :
-                                        macos_label("Pause Recording");
-        [menu addItemWithTitle:action action:@selector(onPauseRecording:) keyEquivalent:@""].tag = state;
+        if (state != SNIP_REC_STOP_ONLY) {
+            NSString *action = state == SNIP_REC_CAN_RESUME ? macos_label("Resume Recording") : macos_label("Pause Recording");
+            [menu addItemWithTitle:action action:@selector(onPauseRecording:) keyEquivalent:@""].tag = state;
+        }
         [menu addItemWithTitle:macos_label("Stop Recording") action:@selector(onStopRecording:) keyEquivalent:@""];
     }
     if ([(__bridge NSArray *)g_mac_ctx.pin_windows count]) {
@@ -827,6 +835,9 @@ int main(int argc, const char **argv) {
         plat.long_capture_start = macos_long_capture_start;
         plat.record_start = macos_record_start;
         plat.record_state = macos_record_state;
+        plat.quick_save = macos_quick_save;
+        plat.pin_clipboard = pin_clipboard;
+        plat.pin_close_all = close_pins;
         plat.choose_color = macos_choose_color;
         plat.list_fonts = macos_list_fonts;
         plat.confirm_exit = macos_confirm_exit;

@@ -131,5 +131,5 @@ pub fn native(lang: config.Language, key: [*:0]const u8) [*:0]const u8 {
 }
 
 export fn snip_inflate(src: [*]const u8, len: usize, dst: [*]u8, capacity: usize) bool {
-    return @import("inflate.zig").inflate(src[0..len], dst[0..capacity]);
+    return @import("../graphics/inflate.zig").inflate(src[0..len], dst[0..capacity]);
 }

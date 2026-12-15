@@ -64,7 +64,6 @@ Recognizing text…	正在识别...	正在辨識...	読み取り中...	인식 �
 Record GIF	录制 GIF	錄製 GIF	GIF 録画	GIF 녹화	Enregistrer en GIF	GIF aufnehmen	Grabar GIF
 Record Screen	录屏	螢幕錄影	画面録画	화면 녹화	Filmer l'écran	Bildschirmaufnahme	Grabar pantalla
 Recording failed	录屏失败	螢幕錄影失敗	録画に失敗しました	녹화 실패	Échec de l'enregistrement	Aufnahme fehlgeschlagen	Error al grabar
-Recording saved	录屏已保存	螢幕錄影已儲存	録画を保存しました	녹화 저장됨	Enregistrement sauvegardé	Aufnahme gespeichert	Grabación guardada
 Required for screenshots, color picking, scrolling capture and recording.	截图、取色、滚动截图和录屏需要此权限。	必要。用於截圖、取色、捲動截圖及錄影。	必須。スクリーンショット、色の取得、スクロールキャプチャ、画面収録に使用します。	필수. 캡처, 색상 추출, 스크롤 캡처, 화면 녹화에 사용합니다.	Requis pour les captures, la pipette, le défilement et l’enregistrement.	Für Screenshots, Pipette, Scrollaufnahmen und Videos erforderlich.	Necesario para capturas, cuentagotas, capturas largas y grabaciones.
 Restart first. If access still fails, remove the old entry in System Settings and add this copy.	先重启 sniplite。若仍未生效，在系统设置中移除旧条目，再把上方路径的应用拖入权限列表。	請先重新啟動 sniplite。若仍無法使用，請在系統設定移除舊項目，再將上方的 App 拖入列表。	sniplite を再起動してください。改善しない場合は、システム設定で古い項目を削除し、上のアプリを追加してください。	먼저 sniplite를 재시작하세요. 그래도 안 되면 시스템 설정에서 이전 항목을 지우고 위 앱을 추가하세요.	Relancez sniplite. Si le problème persiste, supprimez l’ancienne entrée dans Réglages Système et ajoutez cette copie.	Starten Sie sniplite neu. Falls nötig, entfernen Sie den alten Eintrag in den Systemeinstellungen und fügen Sie diese Kopie hinzu.	Reinicia sniplite. Si el problema persiste, elimina la entrada anterior de Ajustes del Sistema y añade esta copia.
 Restart needed	需要重启	需要重新啟動	再起動が必要	재시작 필요	À relancer	Neustart nötig	Reiniciar
@@ -106,9 +105,3 @@ Keep editing	继续编辑	繼續編輯	編集を続ける	편집 계속	Continue
 Enter the full path of an existing folder.	请输入已有文件夹的完整路径。	請輸入現有資料夾的完整路徑。	既存フォルダーのフルパスを入力してください。	기존 폴더의 전체 경로를 입력하세요.	Saisissez le chemin complet d’un dossier existant.	Vollständigen Pfad eines vorhandenen Ordners eingeben.	Introduzca la ruta completa de una carpeta existente.
 Could not delete temporary file	无法删除临时文件	無法刪除暫存檔	一時ファイルを削除できませんでした	임시 파일을 삭제할 수 없습니다	Impossible de supprimer le fichier temporaire	Temporäre Datei konnte nicht gelöscht werden	No se pudo eliminar el archivo temporal
 Save failed. Temporary file retained	保存失败，已保留临时文件	儲存失敗，已保留暫存檔	保存失敗。一時ファイルを保持しました	저장 실패. 임시 파일을 보관했습니다	Échec de la sauvegarde. Fichier temporaire conservé	Speichern fehlgeschlagen. Temporäre Datei bleibt erhalten	Error al guardar. Se conservó el archivo temporal
-Off	无声	無聲	無音	끔	Muet	Aus	Sin audio
-System	系统音	系統音	システム	시스템	Système	System	Sistema
-Mic	麦克风	麥克風	マイク	마이크	Micro	Mikro	Micro
-Both	全部	全部	両方	모두	Les deux	Beide	Ambos
-%@ (partial audio: %@)	%@（部分录音：%@）	%@（部分錄音：%@）	%@（音声の一部のみ：%@）	%@ (일부만 녹음: %@)	%@ (audio partiel : %@)	%@ (Teilaufnahme: %@)	%@ (audio parcial: %@)
-%@ (audio: %@)	%@（音轨：%@）	%@（音軌：%@）	%@（音声：%@）	%@ (오디오: %@)	%@ (audio : %@)	%@ (Audio: %@)	%@ (audio: %@)
