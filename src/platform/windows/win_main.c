@@ -19,6 +19,7 @@
 #define TIMER_UPDATE 34
 #define TIMER_HOTKEY_RETRY 35
 #define TIMER_HOTKEY_FOCUS 36
+#define TIMER_CAPTURE_FOCUS 37
 
 static win_context_t g_win_ctx;
 static NOTIFYICONDATAW g_tray;
@@ -303,20 +304,47 @@ static void watch_foreground(bool fullscreen) {
     update_foreground(g_foreground_hook ? GetForegroundWindow() : NULL);
 }
 
+/* Escape belongs to the pending overlay, whichever command opened it.
+ * Release the temporary binding on focus, startup failure or cancellation. */
+enum { OPENING_ESC = 0x534e };
+static bool opening_esc;
+
+static void win_release_opening_esc(void) {
+    if (!opening_esc) return;
+    KillTimer(g_win_ctx.daemon_hwnd, TIMER_CAPTURE_FOCUS);
+    UnregisterHotKey(g_win_ctx.daemon_hwnd, OPENING_ESC);
+    opening_esc = false;
+}
+
+/* A queued press can transfer foreground back to the source just after
+ * SetForegroundWindow succeeds. Check once after queued input, never wait
+ * on the frame path. A later click can still activate the overlay. */
+void win_confirm_capture_focus(HWND hwnd, bool opening) {
+    if (!opening_esc) return;
+    if (opening && SetTimer(g_win_ctx.daemon_hwnd, TIMER_CAPTURE_FOCUS, 32, NULL)) return;
+    if (GetForegroundWindow() == hwnd) win_release_opening_esc();
+}
+
 /* Never consume a local editor shortcut as a global command during capture. */
 void win_remember_app(void);
 bool win_pin_capture_begin(void *ctx, snip_display_list_t *list);
 bool win_pin_move_editor(void *ctx, int32_t dx, int32_t dy);
 void win_pin_edit_end(void);
 static bool capture_begin(void *ctx, snip_display_list_t *displays) {
+    if (!snip_core_direct_capture())
+        opening_esc = RegisterHotKey(g_win_ctx.daemon_hwnd, OPENING_ESC, MOD_NOREPEAT, VK_ESCAPE);
     if (!win_long_active()) win_remember_app();
-    if (!win_pin_capture_begin(ctx, displays)) return false;
+    if (!win_pin_capture_begin(ctx, displays)) {
+        win_release_opening_esc();
+        return false;
+    }
     win_record_shortcuts(false);
     sync_hotkeys(true);
     return true;
 }
 
 static void capture_end(void *ctx) {
+    win_release_opening_esc();
     /* The session is idle. Queue the next hotkey before returning focus to
      * another app, even if releasing a large desktop takes another frame. */
     sync_hotkeys(g_yielding);
@@ -631,6 +659,13 @@ static LRESULT CALLBACK daemon_wnd_proc(HWND hwnd, UINT msg, WPARAM wparam, LPAR
         win_update_finish(&g_win_ctx);
         return 0;
     }
+    if (msg == WM_TIMER && wparam == TIMER_CAPTURE_FOCUS) {
+        KillTimer(hwnd, TIMER_CAPTURE_FOCUS);
+        HWND active = GetForegroundWindow();
+        for (int i = 0; active && i < g_win_ctx.display_count; i++)
+            if (active == g_win_ctx.slots[i].overlay_hwnd) win_release_opening_esc();
+        return 0;
+    }
     if (msg == WM_TIMER && wparam == TIMER_HOTKEY_FOCUS) {
         if (!g_yielding) KillTimer(hwnd, TIMER_HOTKEY_FOCUS);
         if (GetForegroundWindow() != g_watched) update_foreground(NULL);
@@ -685,7 +720,6 @@ static LRESULT CALLBACK daemon_wnd_proc(HWND hwnd, UINT msg, WPARAM wparam, LPAR
     if (msg == WM_HOTKEY) {
         // The foreground overlay only exists after the desktop has been
         // frozen. Deliver an earlier Esc through the same key handler.
-        enum { OPENING_ESC = 0x534e };
         if (wparam == OPENING_ESC) {
             if (snip_core_is_capturing()) {
                 snip_key_event_t esc = {0, SNIP_KEY_ESCAPE, 0, true, VK_ESCAPE};
@@ -698,9 +732,7 @@ static LRESULT CALLBACK daemon_wnd_proc(HWND hwnd, UINT msg, WPARAM wparam, LPAR
         if (g_yielding) return 0;
         uint32_t slot = (uint32_t)wparam - 1;
         if (!g_registered[slot].key || key_code(g_registered[slot]) != (DWORD)lparam || win_pin_hotkey(&g_win_ctx, g_registered[slot])) return 0;
-        bool opening = slot == SNIP_HOTKEY_CAPTURE && RegisterHotKey(hwnd, OPENING_ESC, MOD_NOREPEAT, VK_ESCAPE);
         snip_core_on_hotkey(slot);
-        if (opening) UnregisterHotKey(hwnd, OPENING_ESC);
         if (slot == SNIP_HOTKEY_OCR || slot == SNIP_HOTKEY_OCR_COPY) win_ocr_prepare(&g_win_ctx);
         return 0;
     }

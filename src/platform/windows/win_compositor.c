@@ -606,7 +606,7 @@ static void show_picker(win_context_t *win) {
 
 /* Release clipboard ownership before an IME commit can repaint the overlay. */
 static void paste_annotation_text(HWND hwnd) {
-    if (!OpenClipboard(hwnd)) return;
+    if (!win_clipboard_open(hwnd)) return;
     HANDLE data = GetClipboardData(CF_UNICODETEXT);
     const WCHAR *text = data ? GlobalLock(data) : NULL;
     char *utf8 = NULL;
@@ -711,6 +711,7 @@ static LRESULT CALLBACK overlay_wnd_proc(HWND hwnd, UINT msg, WPARAM wparam, LPA
         }
         case WM_LBUTTONDBLCLK:
         case WM_LBUTTONDOWN: {
+            win_confirm_capture_focus(hwnd, false);
             if (leave_time) {
                 DWORD since = GetTickCount() - leave_time;
                 leave_time = 0;
@@ -862,10 +863,11 @@ bool win_overlay_register_class(HINSTANCE instance) {
 }
 
 /* A primed window must never have a GDI bitmap or a previous desktop.
- * Keep the software pool separate for mixed HDR and SDR configurations. */
+ * Keep it separate from software windows. An early click must not deactivate
+ * the source before DXGI freezes it. Restore normal activation for editing. */
 static HWND gpu_window(int i) {
     if (!gpu_windows[i])
-        gpu_windows[i] = CreateWindowExW(WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOREDIRECTIONBITMAP,
+        gpu_windows[i] = CreateWindowExW(WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_NOREDIRECTIONBITMAP,
                                          OVERLAY_CLASS, L"sniplite", WS_POPUP, 0, 0, 1, 1,
                                          NULL, NULL, GetModuleHandleW(NULL), NULL);
     return gpu_windows[i];
@@ -945,6 +947,8 @@ bool win_overlay_open(win_context_t *win) {
         int x = slot->monitor_rect.left, y = slot->monitor_rect.top;
         if (slot->primed) {
             hwnd = slot->overlay_hwnd;
+            LONG_PTR flags = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
+            if (!SetWindowLongPtrW(hwnd, GWL_EXSTYLE, flags & ~WS_EX_NOACTIVATE)) return false;
         } else if (hwnd) {
             LONG_PTR flags = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
             LONG_PTR wanted =
@@ -1011,6 +1015,10 @@ void win_overlay_release(win_display_slot_t *slot) {
         /* Retire a failed target rather than showing stale visuals on reuse. */
         bool reset = (!slot->primed || slot->scene) && win_scene_close(&slot->scene, slot->primed);
         if (slot->staged && !cloak(hwnd, FALSE)) reset = false;
+        if (reset && slot->primed) {
+            LONG_PTR flags = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
+            reset = SetWindowLongPtrW(hwnd, GWL_EXSTYLE, flags | WS_EX_NOACTIVATE) != 0;
+        }
         slot->staged = slot->primed = false;
         if (reset && SetWindowPos(hwnd, NULL, 0, 0, 1, 1, SWP_NOZORDER | SWP_NOACTIVATE)) return;
     }
@@ -1198,8 +1206,8 @@ void win_layer_commit(void *ctx) {
     /* Read back while focus changes. Map on demand for the first pixel
      * outside the cached tile, for software painting, or for export. */
     for (int i = 0; i < win->display_count; ++i) win_queue_pixels(&win->slots[i]);
-    SetForegroundWindow(focus);
-    SetFocus(focus);
+    if (SetForegroundWindow(focus)) SetFocus(focus);
+    win_confirm_capture_focus(focus, true);
     ScreenToClient(focus, &pt);
     SendMessageW(focus, WM_SETCURSOR, (WPARAM)focus, MAKELPARAM(HTCLIENT, WM_MOUSEMOVE));
     if (snip_core_picker_mode()) PostMessageW(focus, WM_MOUSEMOVE, 0, MAKELPARAM(pt.x, pt.y));

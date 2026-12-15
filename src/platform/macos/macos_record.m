@@ -158,7 +158,7 @@ typedef struct {
     SCStream *_stream;
     SCStreamConfiguration *_config;
     SCContentFilter *_filter;
-    BOOL _updating, _moved;
+    BOOL _updating, _moved, _resumeRequested;
     CMTime _awaited;
     NSString *_folder, *_stem;
     NSURL *_file;
@@ -185,7 +185,7 @@ typedef struct {
 - (BOOL)requestQuit;
 - (void)performAction:(int)action;
 - (int)recordingState;
-- (BOOL)preparing;
+- (void)panChanged;
 - (NSRect)frameSelection;
 - (void)dragFrame:(int)edges selection:(NSRect)r dx:(CGFloat)dx dy:(CGFloat)dy;
 - (void)positionBar;
@@ -193,6 +193,7 @@ typedef struct {
 - (void)checkPan;
 - (void)updatePopup;
 - (void)resumeVideo;
+- (void)setStreamPaused:(BOOL)pause;
 @end
 
 static SnipRecordView *g_recording;
@@ -217,7 +218,7 @@ enum { EdgeLeft = 1, EdgeBottom = 2, EdgeRight = 4, EdgeTop = 8, EdgeMove = 15 }
 @package
     __weak SnipRecordView *_owner;
     int _side, _drag;
-    BOOL _edit, _paused;
+    int _guideStyle;
 }
 @end
 
@@ -237,7 +238,7 @@ static NSColor *accent(void) {
         [self addCursorRect:self.bounds cursor:_drag ? NSCursor.closedHandCursor : NSCursor.openHandCursor];
         return;
     }
-    if (!_edit) return;
+    if (_guideStyle != SNIP_GUIDE_EDITABLE) return;
     BOOL horizontal = _side == EdgeTop || _side == EdgeBottom;
     [self addCursorRect:self.bounds cursor:horizontal ? NSCursor.resizeUpDownCursor : NSCursor.resizeLeftRightCursor];
     if (_side == EdgeTop) {
@@ -249,11 +250,14 @@ static NSColor *accent(void) {
     if (_side == EdgeMove) {
         if (!(event.modifierFlags & NSEventModifierFlagOption)) return [_owner checkPan];
         [NSCursor.closedHandCursor set];
-    } else if (!_edit) return;
+    } else if (_guideStyle != SNIP_GUIDE_EDITABLE) return;
     _selection = [_owner frameSelection];
     _start = [self.window convertPointToScreen:event.locationInWindow];
     _drag = _side;
-    if (_side == EdgeMove) return;
+    if (_side == EdgeMove) {
+        [_owner panChanged];
+        return;
+    }
     if (_side == EdgeTop && fabs(_start.x - NSMidX(_selection)) <= NSWidth(_selection) / 6) _drag = EdgeMove;
     else if (_side == EdgeTop || _side == EdgeBottom) {
         if (_start.x < NSMinX(_selection) + 18) _drag |= EdgeLeft;
@@ -265,7 +269,7 @@ static NSColor *accent(void) {
 }
 
 - (void)mouseDragged:(NSEvent *)event {
-    if (!_drag || (!_edit && _side != EdgeMove)) return;
+    if (!_drag || (_guideStyle != SNIP_GUIDE_EDITABLE && _side != EdgeMove)) return;
     NSPoint p = [self.window convertPointToScreen:event.locationInWindow];
     [_owner dragFrame:_drag selection:_selection dx:p.x - _start.x dy:p.y - _start.y];
     if (_side == EdgeMove) [NSCursor.closedHandCursor set];
@@ -274,27 +278,32 @@ static NSColor *accent(void) {
 - (void)mouseUp:(NSEvent *)event {
     if (_side == EdgeMove && _drag) [self mouseDragged:event];
     _drag = 0;
-    if (_side == EdgeMove) [_owner checkPan];
+    if (_side == EdgeMove) {
+        [_owner panChanged];
+        [_owner checkPan];
+    }
 }
 
 - (void)drawRect:(NSRect)dirty {
     (void)dirty;
     if (_side == EdgeMove) return;
     NSRect r = self.bounds;
-    NSColor *base = _edit ? NSColor.whiteColor : [NSColor colorWithWhite:0.23 alpha:1];
+    BOOL edit = _guideStyle == SNIP_GUIDE_EDITABLE;
+    BOOL paused = _guideStyle == SNIP_GUIDE_PAUSED;
+    NSColor *base = edit ? NSColor.whiteColor : [NSColor colorWithWhite:0.23 alpha:1];
     [base setFill];
     NSRectFill(r);
-    NSColor *ink = _edit ? accent() : _paused ? [NSColor colorWithSRGBRed:0.96 green:0.65 blue:0.14 alpha:1] :
-        [_owner preparing] ? accent() : [NSColor colorWithSRGBRed:0.90 green:0.28 blue:0.30 alpha:1];
+    NSColor *ink = edit ? accent() : paused ? [NSColor colorWithSRGBRed:0.96 green:0.65 blue:0.14 alpha:1] :
+        _guideStyle == SNIP_GUIDE_WAITING ? accent() : [NSColor colorWithSRGBRed:0.90 green:0.28 blue:0.30 alpha:1];
     [ink setFill];
-    if (!_edit && !_paused) {
+    if (!edit && !paused) {
         NSRectFill(r);
         return;
     }
     BOOL horizontal = _side == EdgeTop || _side == EdgeBottom;
     CGFloat length = horizontal ? NSWidth(r) : NSHeight(r);
     CGFloat width = horizontal ? NSHeight(r) : NSWidth(r);
-    if (_edit) {
+    if (edit) {
         CGFloat pad = MIN(16, length / 4);
         NSRectClip(NSInsetRect(r, horizontal ? pad : 0, horizontal ? 0 : pad));
     }
@@ -360,7 +369,22 @@ static NSPanel *auxiliary_panel(NSInteger level) {
 }
 
 - (NSRect)frameSelection { return _selection; }
-- (BOOL)preparing { return _bar.phase == SNIP_REC_COUNTDOWN || _bar.phase == SNIP_REC_PREPARING; }
+
+/* Keep the original crop size even when the encoder scaled down the movie.
+ * While paused the user can move the guide without reconfiguring the stream. */
+- (NSRect)selectedRegion {
+    return NSMakeRect(NSMinX(_selection), NSMaxY(_selection) - NSHeight(_region),
+                      NSWidth(_region), NSHeight(_region));
+}
+
+- (NSRect)guideRegion {
+    return _bar.phase == SNIP_REC_PAUSED ? [self selectedRegion] : _region;
+}
+
+/* A drag can end outside the panel or be interrupted by a modal window. */
+- (void)panChanged {
+    if (!_prefs.rec_border && _bar.phase != SNIP_REC_IDLE) [self updateFrame];
+}
 
 /* Nonactivating windows don't get flagsChanged: in another app. Poll just the
  * modifier from the recorder's timer. Never intercept an existing drag. */
@@ -374,9 +398,13 @@ static NSPanel *auxiliary_panel(NSInteger level) {
         if (view->_drag && ((buttons & 1) || queued_button(_pan, NSEventMaskLeftMouseUp))) return;
         if (!view->_drag && (!option || (buttons & 1)) && queued_button(_pan, NSEventMaskLeftMouseDown)) return;
     }
-    view->_drag = 0;
+    if (view->_drag) {
+        view->_drag = 0;
+        [self panChanged];
+    }
     NSPoint p = NSEvent.mouseLocation;
-    BOOL inside = enabled && option && !buttons && NSPointInRect(p, _region);
+    NSRect region = [self guideRegion];
+    BOOL inside = enabled && option && !buttons && NSPointInRect(p, region);
     if (inside) {
         NSInteger top = [NSWindow windowNumberAtPoint:p belowWindowWithWindowNumber:0];
         if (top == _pan.windowNumber)
@@ -387,7 +415,7 @@ static NSPanel *auxiliary_panel(NSInteger level) {
     if (inside) {
         /* Bound the backing surface even for full-size Retina recordings. */
         if (!_pan.visible || !NSPointInRect(p, NSInsetRect(_pan.frame, 16, 16))) {
-            [_pan setFrame:NSIntersectionRect(_region, NSMakeRect(p.x - 96, p.y - 96, 192, 192)) display:YES];
+            [_pan setFrame:NSIntersectionRect(region, NSMakeRect(p.x - 96, p.y - 96, 192, 192)) display:YES];
             [_pan orderFrontRegardless];
         }
         if (_bar.phase == SNIP_REC_COUNTDOWN) _popup.ignoresMouseEvents = YES;
@@ -396,7 +424,7 @@ static NSPanel *auxiliary_panel(NSInteger level) {
         [_pan orderOut:nil];
         if (_bar.phase == SNIP_REC_COUNTDOWN) _popup.ignoresMouseEvents = NO;
         if (!snip_core_is_capturing() && !NSApp.modalWindow &&
-            (!option || !NSPointInRect(p, _region) || _bar.phase == SNIP_REC_PREPARING || _bar.phase == SNIP_REC_FINALIZING)) [NSCursor.arrowCursor set];
+            (!option || !NSPointInRect(p, region) || _bar.phase == SNIP_REC_PREPARING || _bar.phase == SNIP_REC_FINALIZING)) [NSCursor.arrowCursor set];
     }
 }
 
@@ -407,13 +435,19 @@ static NSPanel *auxiliary_panel(NSInteger level) {
 
 - (void)updateSource {
     if (!_bar.live || _bar.phase == SNIP_REC_FINALIZING || _updating || CMTIME_IS_VALID(_awaited)) return;
-    /* _bar.width/height may have been scaled down for the encoder. Keep the
-     * original source size and snap to the same top-left physical pixel. */
-    NSRect r = _region;
-    r.origin = NSMakePoint(NSMinX(_selection), NSMaxY(_selection) - NSHeight(r));
+    if (_bar.phase == SNIP_REC_PAUSED && !_resumeRequested) return;
+    NSRect r = [self selectedRegion];
     BOOL move = !NSEqualRects(r, _region);
     BOOL cursor = _config.showsCursor;
-    if (!move && cursor == _bar.cursor) return;
+    if (!move && cursor == _bar.cursor) {
+        /* A previous live move can still be in flight when Pause is pressed.
+         * Resume only after the last requested crop has been acknowledged. */
+        if (_resumeRequested) {
+            _resumeRequested = NO;
+            [self setStreamPaused:NO];
+        }
+        return;
+    }
     _updating = YES;
     _config.sourceRect = [self sourceRect:r];
     _config.showsCursor = _bar.cursor;
@@ -441,6 +475,7 @@ static NSPanel *auxiliary_panel(NSInteger level) {
 }
 
 - (void)dragFrame:(int)edges selection:(NSRect)r dx:(CGFloat)dx dy:(CGFloat)dy {
+    if (_bar.phase == SNIP_REC_PAUSED && _bar.pending) return;
     if (_bar.phase == SNIP_REC_PREPARING || _bar.phase == SNIP_REC_FINALIZING || snip_core_is_capturing() || NSApp.modalWindow) return;
     // AppKit uses points from the bottom left. Convert only at the boundary.
     NSRect m = _screenFrame;
@@ -454,14 +489,16 @@ static NSPanel *auxiliary_panel(NSInteger level) {
                                   (next.right - next.left) / _scale, (next.bottom - next.top) / _scale);
     if (NSEqualRects(selection, _selection)) return;
     _selection = selection;
-    if (_bar.live) return [self updateSource];
+    if (_bar.live && _bar.phase != SNIP_REC_PAUSED) return [self updateSource];
     [self updateFrame];
     if (_bar.phase == SNIP_REC_COUNTDOWN) [self updatePopup];
     else [self positionBar];
 }
 
 - (void)updateFrame {
-    BOOL edit = _bar.phase != SNIP_REC_COUNTDOWN && !_bar.live && _bar.phase != SNIP_REC_PREPARING;
+    SnipRecordEdge *pan = (SnipRecordEdge *)_pan.contentView;
+    int style = snip_core_record_guide(&_bar, _prefs.rec_border, pan && pan->_drag != 0);
+    BOOL edit = style == SNIP_GUIDE_EDITABLE;
     if (edit || _bar.phase == SNIP_REC_COUNTDOWN) {
         snip_size_t size = snip_core_record_dimensions((int)lround(NSWidth(_selection) * _scale),
                                                        (int)lround(NSHeight(_selection) * _scale), _bar.format == REC_FORMAT_GIF);
@@ -471,20 +508,20 @@ static NSPanel *auxiliary_panel(NSInteger level) {
                              _bar.width / _scale, _bar.height / _scale);
     }
     CGFloat t = edit ? 6 : 3;
-    CGFloat x = NSMinX(_region), y = NSMinY(_region), w = NSWidth(_region), h = NSHeight(_region);
+    NSRect region = [self guideRegion];
+    CGFloat x = NSMinX(region), y = NSMinY(region), w = NSWidth(region), h = NSHeight(region);
     NSRect edges[] = {
         NSMakeRect(x - t, y, t, h), NSMakeRect(x - t, y - t, w + 2 * t, t),
         NSMakeRect(x + w, y, t, h), NSMakeRect(x - t, y + h, w + 2 * t, t)
     };
     for (int i = 0; i < 4; ++i) {
         NSPanel *p = _guide[i];
-        if (!edit && !_prefs.rec_border) {
+        if (style == SNIP_GUIDE_HIDDEN) {
             [p orderOut:nil];
             continue;
         }
         SnipRecordEdge *v = (SnipRecordEdge *)p.contentView;
-        v->_edit = edit;
-        v->_paused = _bar.phase == SNIP_REC_PAUSED;
+        v->_guideStyle = style;
         p.ignoresMouseEvents = !edit;
         [p setFrame:edges[i] display:YES];
         [p invalidateCursorRectsForView:v];
@@ -549,10 +586,11 @@ static NSPanel *auxiliary_panel(NSInteger level) {
     snip_size_t size = snip_core_record_size(&_bar, _scale);
     CGFloat w = size.width / _scale, h = size.height / _scale;
     NSRect work = _screen.visibleFrame;
-    CGFloat x = NSMaxX(_region) - w;
+    NSRect region = [self guideRegion];
+    CGFloat x = NSMaxX(region) - w;
     CGFloat gap = _bar.live ? 9 : 12;
-    CGFloat y = NSMinY(_region) - h - gap;
-    if (y < NSMinY(work)) y = NSMaxY(_region) + gap;
+    CGFloat y = NSMinY(region) - h - gap;
+    if (y < NSMinY(work)) y = NSMaxY(region) + gap;
     if (y + h > NSMaxY(work)) {
         x = NSMaxX(work) - w - 14;
         y = NSMinY(work) + 14;
@@ -1324,6 +1362,35 @@ static NSPanel *auxiliary_panel(NSInteger level) {
     return YES;
 }
 
+- (void)setStreamPaused:(BOOL)pause {
+    BOOL moved = _moved;
+    CMTime now = host_time();
+    uint64_t ms = (uint64_t)(CACurrentMediaTime() * 1000);
+    dispatch_async(_queue, ^{
+        BOOL ok = !self->_closed && !self->_failed && self->_paused != pause;
+        if (ok) {
+            if (pause) {
+                self->_pauseTime = now;
+                if (moved) self->_after = kCMTimePositiveInfinity;
+            } else self->_cut = CMTimeAdd(self->_cut, CMTimeSubtract(now, self->_pauseTime));
+            self->_paused = pause;
+        }
+        dispatch_async(dispatch_get_main_queue(), ^{
+            if (self != g_recording || !snip_core_record_ack(&self->_bar, ok, ms)) return;
+            [self updateFrame];
+            if (pause) {
+                self->_awaited = kCMTimeInvalid;
+                [self positionBar];
+            } else {
+                [self resumeVideo];
+                if (self->_config.showsCursor != self->_bar.cursor) [self updateSource];
+            }
+            [self updatePopup];
+            self.needsDisplay = YES;
+        });
+    });
+}
+
 - (void)performAction:(int)action {
     int effect = snip_core_record_action(&_bar, action, (uint64_t)(CACurrentMediaTime() * 1000));
     switch (effect) {
@@ -1363,34 +1430,12 @@ static NSPanel *auxiliary_panel(NSInteger level) {
             }
             break;
         case SNIP_FX_PAUSE_STREAM:
-        case SNIP_FX_RESUME_STREAM: {
-            BOOL pause = effect == SNIP_FX_PAUSE_STREAM, moved = _moved;
-            CMTime now = host_time();
-            uint64_t ms = (uint64_t)(CACurrentMediaTime() * 1000);
-            dispatch_async(_queue, ^{
-                BOOL ok = !self->_closed && !self->_failed && self->_paused != pause;
-                if (ok) {
-                    if (pause) {
-                        self->_pauseTime = now;
-                        if (moved) self->_after = kCMTimePositiveInfinity;
-                    } else self->_cut = CMTimeAdd(self->_cut, CMTimeSubtract(now, self->_pauseTime));
-                    self->_paused = pause;
-                }
-                dispatch_async(dispatch_get_main_queue(), ^{
-                    if (self != g_recording || !snip_core_record_ack(&self->_bar, ok, ms)) return;
-                    [self updateFrame];
-                    if (pause) {
-                        self->_awaited = kCMTimeInvalid;
-                        [self updateSource];
-                    } else if (!self->_updating || NSEqualRects(self->_config.sourceRect, [self sourceRect:self->_region])) {
-                        [self resumeVideo];
-                    }
-                    [self updatePopup];
-                    self.needsDisplay = YES;
-                });
-            });
+            [self setStreamPaused:YES];
             return;
-        }
+        case SNIP_FX_RESUME_STREAM:
+            _resumeRequested = YES;
+            [self updateSource];
+            return;
         case SNIP_FX_DISCARD: [self finish:YES]; return;
         case SNIP_FX_SAVE: [self finish:NO]; return;
     }

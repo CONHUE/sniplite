@@ -146,11 +146,16 @@ static HBRUSH stripe_brush(bool paused) {
     return brush;
 }
 
+static int guide_style(void) {
+    return snip_core_record_guide(&g_rec.bar, g_rec.border, g_rec.panning);
+}
+
 static void rec_frame(void) {
     HWND hwnd = g_rec.guide_hwnd;
-    bool edit = ready();
+    int style = guide_style();
+    bool edit = style == SNIP_GUIDE_EDITABLE;
     int t = g_rec.frame_t = edit ? MAXI(5, px(6)) : MAXI(2, px(3));
-    if (!edit && !g_rec.border && !g_rec.panning) {
+    if (style == SNIP_GUIDE_HIDDEN) {
         ShowWindow(hwnd, SW_HIDE);
         return;
     }
@@ -309,7 +314,7 @@ static LRESULT CALLBACK rec_guide_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp
         case WM_CAPTURECHANGED:
             g_rec.edges = 0;
             g_rec.panning = false;
-            if (pan && !ready() && !g_rec.border) ShowWindow(g_rec.guide_hwnd, SW_HIDE);
+            if (pan && guide_style() == SNIP_GUIDE_HIDDEN) ShowWindow(g_rec.guide_hwnd, SW_HIDE);
             return 0;
         case WM_PAINT: {
             if (pan) break;
@@ -317,12 +322,12 @@ static LRESULT CALLBACK rec_guide_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp
             HDC dc = BeginPaint(hwnd, &ps);
             RECT r;
             GetClientRect(hwnd, &r);
-            if ((ready() || g_rec.bar.phase == SNIP_REC_PAUSED) && !g_rec.stripe)
-                g_rec.stripe = stripe_brush(g_rec.bar.phase == SNIP_REC_PAUSED);
-            bool striped = ready() || g_rec.bar.phase == SNIP_REC_PAUSED;
-            SetDCBrushColor(dc, started() ? RGB(229,72,77) : RGB(26,140,255));
+            int style = guide_style();
+            bool striped = style == SNIP_GUIDE_EDITABLE || style == SNIP_GUIDE_PAUSED;
+            if (striped && !g_rec.stripe) g_rec.stripe = stripe_brush(style == SNIP_GUIDE_PAUSED);
+            SetDCBrushColor(dc, style == SNIP_GUIDE_RECORDING ? RGB(229,72,77) : RGB(26,140,255));
             FillRect(dc, &r, striped && g_rec.stripe ? g_rec.stripe : GetStockObject(DC_BRUSH));
-            if (ready()) {
+            if (style == SNIP_GUIDE_EDITABLE) {
                 int len = MINI(px(16), MINI(r.right, r.bottom) / 4);
                 for (int i = 0; i < 4; ++i) {
                     int x = i & 1 ? r.right - len : 0, y = i & 2 ? r.bottom - len : 0;
@@ -769,21 +774,13 @@ static LRESULT CALLBACK rec_bar_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) 
             int id = snip_core_record_bar(b, g_rec.params.scale, GET_X_LPARAM(lp), GET_Y_LPARAM(lp), NULL);
             if (msg == WM_LBUTTONDOWN) {
                 rec_pointer(hwnd, SNIP_POINTER_DOWN, id);
-                if (!id) SendMessageW(hwnd, WM_NCLBUTTONDOWN, HTCAPTION, GetMessagePos());
+                if (!id) win_bar_grab(hwnd, lp, &g_rec.drag);
                 else if (b->pressed) SetCapture(hwnd);
             } else if (msg == WM_LBUTTONUP) {
                 int action = rec_pointer(hwnd, SNIP_POINTER_UP, id);
                 if (GetCapture() == hwnd) ReleaseCapture();
                 if (action) rec_action(action);
             } else rec_pointer(hwnd, SNIP_POINTER_MOVE, id);
-            return 0;
-        }
-        case WM_EXITSIZEMOVE: {
-            RECT r;
-            GetWindowRect(hwnd, &r);
-            RECT work = rec_bar_work(&r);
-            SetWindowPos(hwnd, NULL, fit(r.left, work.left, work.right, r.right - r.left),
-                fit(r.top, work.top, work.bottom, r.bottom - r.top), 0, 0, SWP_NOZORDER | SWP_NOSIZE | SWP_NOACTIVATE);
             return 0;
         }
         case WM_CAPTURECHANGED:

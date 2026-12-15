@@ -115,7 +115,6 @@ pub const OverlaySession = struct {
     stroke_color: u32 = 0,
     popup: toolbar.Popup = .{},
     sliding: bool = false,
-    pressed: toolbar.ToolbarButtonId = .none,
     revision: u64 = 1,
     handle_size: i32 = 0,
     handle_display: i32 = 0,
@@ -250,7 +249,7 @@ pub const OverlaySession = struct {
     }
 
     fn ready(self: *const OverlaySession, session: u64) bool {
-        return self.phase == .editing and session == self.stream.session and self.number_editor == null and self.size_editor == null and self.bar_grab == null and !self.sliding and self.popup.count == 0 and self.pressed == .none and !self.sampling_color;
+        return self.phase == .editing and session == self.stream.session and self.number_editor == null and self.size_editor == null and self.bar_grab == null and !self.sliding and self.popup.count == 0 and !self.sampling_color;
     }
 
     fn emit(self: *OverlaySession, kind: events.Kind, detail: u32) void {
@@ -283,7 +282,7 @@ pub const OverlaySession = struct {
         if (!ready_now) self.dismiss_ocr(true);
         self.set_hover(.{}, false);
         self.key_focus = false;
-        self.pressed = .none;
+        self.bar_grab = null;
         self.popup = .{};
         self.dirty_popup = true;
         self.dirty_toolbar = true;
@@ -384,7 +383,6 @@ pub const OverlaySession = struct {
         self.badge_rect = .{};
         self.magnifier_rect = .{};
         self.bar_position = null;
-        self.bar_grab = null;
         self.rotation = .{};
         self.resize_fraction = .{ 0, 0 };
         self.last_arrow_size = 0;
@@ -399,7 +397,7 @@ pub const OverlaySession = struct {
         if (self.groups.stroke >= 3) self.cfg.uniform_arrow = self.groups.stroke >= 6;
         self.popup = .{};
         self.sliding = false;
-        self.pressed = .none;
+        self.bar_grab = null;
         self.recent_brush = null;
         self.handle_size = 0;
         self.canvas_area = .{};
@@ -589,7 +587,7 @@ pub const OverlaySession = struct {
         self.phase = .idle;
         self.intent = .edit;
         self.sampling_color = false;
-        self.pressed = .none;
+        self.bar_grab = null;
         self.picked_anno = null;
         self.recent_brush = null;
         self.typing_text = false;
@@ -697,17 +695,20 @@ pub const OverlaySession = struct {
                 }
             }
         }
-        self.selection = if (n > 0) self.snap_rects[self.snap_index] else .{};
+        // Keep the latest hit chain for clicks and the wheel. A move inside
+        // the same target only updates the magnifier and its collision bounds.
+        const next: Rect = if (n > 0) self.snap_rects[self.snap_index] else .{};
+        if (self.selection.equals(next)) return;
+        self.selection = next;
         self.dirty_layers = true;
         self.dirty_badge = true;
         self.flush_layers();
     }
 
     fn clear_pressed(self: *OverlaySession) void {
-        if (self.pressed == .none) return;
-        self.pressed = .none;
+        if (self.bar_grab == null) return;
+        self.bar_grab = null;
         self.set_hover(.{}, false);
-        self.dirty_toolbar = true;
     }
 
     // Losing capture is not a click. Finish edits at the last valid
@@ -718,7 +719,6 @@ pub const OverlaySession = struct {
         self.picker.click = .idle;
         self.popup.grab = null;
         self.clear_pressed();
-        self.bar_grab = null;
         if (self.sliding) self.end_slider();
         self.finish_drag(false);
         self.flush_layers();
@@ -755,7 +755,7 @@ pub const OverlaySession = struct {
         }
 
         // A new drag cannot release an earlier toolbar press.
-        if (self.pressed != .none and event.kind == .down) {
+        if (self.bar_grab != null and event.kind == .down and event.button == .left) {
             self.clear_pressed();
             if (event.display_index != self.active_display) self.flush_layers();
         }
@@ -823,18 +823,24 @@ pub const OverlaySession = struct {
             }
         }
         if (self.bar_grab) |*grab| {
-            if (event.kind == .move or event.kind == .up) {
-                // A click in the gap must not detach the bars from the selection.
+            if (event.kind == .down and event.button == .right) {
+                self.bar_position = grab.before;
+                self.clear_pressed();
+            } else if (event.kind == .move or (event.kind == .up and event.button == .left)) {
+                // A press anywhere on either bar can become a drag. Only a
+                // release on the original control can invoke its action.
                 if (!grab.moved and @abs(event.x - self.drag_anchor.x) < 4 and @abs(event.y - self.drag_anchor.y) < 4) {
-                    if (event.kind == .up) self.bar_grab = null;
+                    if (event.kind == .move) return;
+                    const hit = self.hover;
+                    self.clear_pressed();
+                    if (hit.rect.contains(event.x, event.y)) self.activate_bar_item(hit);
+                    if (self.phase != .idle) self.flush_layers();
                     return;
                 }
+                if (!grab.moved) self.set_hover(.{}, false);
                 grab.moved = true;
                 self.bar_position = .{ .x = event.x - grab.offset.x, .y = event.y - grab.offset.y };
                 if (event.kind == .up) self.bar_grab = null;
-            } else if (event.kind == .down and event.button == .right) {
-                self.bar_position = grab.before;
-                self.bar_grab = null;
             } else return;
             self.dirty_layers = true;
             self.flush_layers();
@@ -978,7 +984,7 @@ pub const OverlaySession = struct {
         self.hover_main = self.hover_main or self.hover.button() != next.button();
         self.hover_prop = self.hover_prop or self.hover.property() or next.property();
         self.hover = next;
-        const enabled = next.item != .none and self.pressed == .none;
+        const enabled = next.item != .none and self.bar_grab == null;
         const show_now = enabled and (immediate or self.platform.tooltip_timer == null);
         self.dirty_tooltip = self.dirty_tooltip or self.tooltip_visible or show_now;
         self.tooltip_visible = show_now;
@@ -995,7 +1001,7 @@ pub const OverlaySession = struct {
     }
 
     pub fn show_tooltip(self: *OverlaySession) void {
-        if (self.phase != .editing or self.hover.item == .none or self.pressed != .none or self.tooltip_visible) return;
+        if (self.phase != .editing or self.hover.item == .none or self.bar_grab != null or self.tooltip_visible) return;
         self.tooltip_visible = true;
         self.dirty_tooltip = true;
         self.flush_layers();
@@ -1186,13 +1192,14 @@ pub const OverlaySession = struct {
         }
 
         if (self.bar_grab) |grab| {
-            if (event.key == .escape) {
+            if (event.key != .escape) return;
+            const dragging = grab.moved or self.hover.item == .none;
+            self.clear_pressed();
+            if (dragging) {
                 self.bar_position = grab.before;
-                self.bar_grab = null;
                 self.dirty_layers = true;
-                self.flush_layers();
+                return self.flush_layers();
             }
-            return;
         }
         if (self.size_editor) |*panel| {
             switch (event.key) {
@@ -1284,7 +1291,7 @@ pub const OverlaySession = struct {
             return;
         }
 
-        if (!typing and self.phase == .editing and self.pressed == .none and !ctrl_or_cmd and event.modifiers & types.MOD_ALT == 0) {
+        if (!typing and self.phase == .editing and self.bar_grab == null and !ctrl_or_cmd and event.modifiers & types.MOD_ALT == 0) {
             if (event.virtual_key == 0x5d or (shift and event.virtual_key == 0x79)) {
                 self.popup = self.tb_layout.more(self.control_bounds(), self.selection, self.current_prop_state(), self.actions(), self.cfg, self.platform);
                 self.update_popup_hover(false);
@@ -1301,7 +1308,7 @@ pub const OverlaySession = struct {
             }
         }
 
-        if (binding == .none and !typing and self.pressed == .none) {
+        if (binding == .none and !typing and self.bar_grab == null) {
             if (self.matches(event, .pin)) {
                 binding = .pin;
             } else if (self.pin_edit and self.stitch_canvas.len == 0 and self.matches(event, .toggle_pins)) return self.toggle_pins();
@@ -1591,7 +1598,6 @@ pub const OverlaySession = struct {
         switch (self.phase) {
             .choosing => {
                 self.dirty_magnifier = true;
-                self.dirty_layers = true;
                 // Keep the wheel's choice on this control, not its siblings.
                 if (self.snap_manual and self.snap_count > 0 and !self.snap_rects[0].contains(self.cursor.x, self.cursor.y))
                     self.snap_manual = false;
@@ -1807,8 +1813,8 @@ pub const OverlaySession = struct {
             }
             return .arrow;
         }
-        if (self.bar_grab != null) return .move;
-        if (self.sliding or self.pressed != .none or self.popup.count > 0) return .arrow;
+        if (self.bar_grab != null) return if (self.hover.item == .none) .move else .arrow;
+        if (self.sliding or self.popup.count > 0) return .arrow;
         switch (self.phase) {
             .moving_select => return .move,
             .grabbing_endpoint => return .arrow,
@@ -1856,6 +1862,16 @@ pub const OverlaySession = struct {
         if (!choose(self.platform.context, &color) or self.phase != .editing or
             picked != self.picked_anno or session != self.stream.session) return null;
         return color;
+    }
+
+    fn activate_bar_item(self: *OverlaySession, hit: toolbar.Hover) void {
+        switch (hit.item) {
+            .button => |button| if (self.accepts(button)) self.trigger_toolbar_button(button),
+            .size => |size| self.apply_size_preset(size),
+            .action => |action| self.trigger_prop_action(action),
+            .color => |color| self.apply_color_swatch(color),
+            else => {},
+        }
     }
 
     // Handle pointer button press.
@@ -1914,39 +1930,19 @@ pub const OverlaySession = struct {
                     return;
                 }
                 self.alt_drag = self.alt_held;
-                if (self.over_bar(self.cursor) and (self.alt_drag or self.tb_layout.background(event.x, event.y))) {
+                if (self.over_bar(self.cursor)) {
+                    const hit = if (self.alt_drag) toolbar.Hover{} else self.tb_layout.hover_at(event.x, event.y);
+                    if (hit.item == .slider) {
+                        if (!self.current_prop_state().slider_enabled()) return;
+                        if (self.picked_anno) |idx| if (!self.capture_edit_snapshot(idx)) return;
+                        self.sliding = true;
+                        self.move_slider(event.x);
+                        return;
+                    }
                     const bar = self.tb_layout.bar_rect;
                     self.drag_anchor = self.cursor;
                     self.bar_grab = .{ .offset = .{ .x = event.x - bar.left, .y = event.y - bar.top }, .before = self.bar_position };
-                    self.dirty_toolbar = true;
-                    return;
-                }
-                const btn = self.tb_layout.hit_button(event.x, event.y);
-                if (btn != .none) {
-                    if (!self.actions().enabled(btn)) return;
-                    self.pressed = btn;
-                    self.hover = self.tb_layout.hover_at(event.x, event.y);
-                    self.dirty_toolbar = true;
-                    return;
-                }
-                if (self.tb_layout.slider.contains(event.x, event.y)) {
-                    if (!self.current_prop_state().slider_enabled()) return;
-                    if (self.picked_anno) |idx| if (!self.capture_edit_snapshot(idx)) return;
-                    self.sliding = true;
-                    self.move_slider(event.x);
-                    return;
-                }
-                if (self.tb_layout.hit_size(event.x, event.y)) |sz| {
-                    self.apply_size_preset(sz);
-                    return;
-                }
-                const prop_act = self.tb_layout.hit_prop_action(event.x, event.y);
-                if (prop_act != .none) {
-                    self.trigger_prop_action(prop_act);
-                    return;
-                }
-                if (self.tb_layout.hit_color(event.x, event.y)) |col| {
-                    self.apply_color_swatch(col);
+                    if (hit.item != .button or self.actions().enabled(hit.button())) self.set_hover(hit, false);
                     return;
                 }
 
@@ -2032,12 +2028,6 @@ pub const OverlaySession = struct {
     // Handle pointer button release.
     fn handle_pointer_up(self: *OverlaySession, event: *const types.PointerEvent) void {
         if (event.button != .left) return;
-        if (self.pressed != .none) {
-            const pressed = self.pressed;
-            self.clear_pressed();
-            if (self.tb_layout.hit_button(event.x, event.y) == pressed) self.trigger_toolbar_button(pressed);
-            return;
-        }
 
         // The final move may have been coalesced by the native message queue.
         if (self.phase != .editing and self.phase != .choosing and (event.x != self.original_cursor.x or event.y != self.original_cursor.y)) self.handle_pointer_move(event);
@@ -2502,12 +2492,9 @@ pub const OverlaySession = struct {
 
     // Sample pixel color from frozen screenshot directly into active palette slot.
     fn sample_color_into_swatch(self: *OverlaySession) void {
+        const px = self.cursor_color() orelse return;
         self.sampling_color = false;
-        const disp = self.ensure_cpu_pixels() orelse return;
-        const cx = @max(0, @min(self.cursor.x, disp.pixel_width - 1));
-        const cy = @max(0, @min(self.cursor.y, disp.pixel_height - 1));
-        const px = disp.pixels_bgra.?[@as(usize, @intCast(cy)) * @as(usize, @intCast(disp.stride_pixels)) + @as(usize, @intCast(cx))];
-        self.cfg.palette[self.color_index] = px & 0x00FFFFFF;
+        self.cfg.palette[self.color_index] = px & 0x00ffffff;
         self.apply_color_swatch(self.color_index);
         self.dirty_layers = true;
     }
@@ -3059,13 +3046,16 @@ pub const OverlaySession = struct {
         self.picker.ready = self.dirty_magnifier;
     }
 
-    // Copy HEX or RGB color string under cursor to clipboard.
-    fn copy_cursor_color(self: *OverlaySession) void {
+    // Swatches and clipboard reads share the magnifier's clipped source.
+    fn cursor_color(self: *OverlaySession) ?u32 {
         var pt: Point = undefined;
-        const disp = self.picker_source(&pt) orelse return;
-        const cx = pt.x;
-        const cy = pt.y;
-        const px = disp.pixels_bgra.?[@as(usize, @intCast(cy)) * @as(usize, @intCast(disp.stride_pixels)) + @as(usize, @intCast(cx))];
+        const disp = self.picker_source(&pt) orelse return null;
+        const offset = @as(usize, @intCast(pt.y)) * @as(usize, @intCast(disp.stride_pixels)) + @as(usize, @intCast(pt.x));
+        return disp.pixels_bgra.?[offset];
+    }
+
+    fn copy_cursor_color(self: *OverlaySession) void {
+        const px = self.cursor_color() orelse return;
         var buf: [32]u8 = undefined;
         const text = magnifier.color_label(&buf, px, self.show_hex);
 
@@ -3368,7 +3358,7 @@ pub const OverlaySession = struct {
                             &self.tb_layout,
                             self.active_tool,
                             self.hover.button(),
-                            self.pressed,
+                            if (self.bar_grab != null) self.hover.button() else .none,
                             self.actions(),
                             pal,
                         );
@@ -3427,27 +3417,10 @@ pub const OverlaySession = struct {
         const show_mag = self.size_editor == null and (self.phase == .choosing or self.phase == .dragging_select or self.sampling_color);
         const mag_layer = layer_get(self.platform.context, disp_idx, .magnifier);
         if (show_mag and self.dirty_magnifier) {
-            const cell: i32 = @max(@as(i32, @intFromFloat(@round((if (self.intent == .picker) @as(f32, 6) else 5) * s))), 3);
-            const mw: i32 = 25 * cell + 2;
-            const mh: i32 = 19 * cell + 2 + @as(i32, @intFromFloat(@round((if (self.intent == .picker) @as(f32, 64) else 46) * s)));
-            // The sampler points down and left. Keep its upper-right
-            // handle clear of the preview even above the bottom edge.
-            const gap: f32 = if (self.intent == .picker or self.sampling_color) 32 else 18;
-            const off: i32 = @intFromFloat(@round(gap * s));
-            var mx = self.cursor.x + off;
-            var my = self.cursor.y + off;
-            if (mx + mw > full.right) mx = self.cursor.x - mw - off;
-            if (my + mh > full.bottom) my = self.cursor.y - mh - off;
-            mx = @max(0, mx);
-            my = @max(0, my);
-
-            // Avoid colliding with the floating toolbar while sampling color.
-            const cand = Rect{ .left = mx, .top = my, .right = mx + mw, .bottom = my + mh };
-            if (self.sampling_color and !self.tb_layout.bar_rect.is_empty() and !cand.intersect(self.tb_layout.bar_rect).is_empty()) {
-                const alt_y = self.cursor.y - mh - off;
-                if (alt_y >= 0) my = alt_y;
-            }
-
+            const bars = if (self.sampling_color) self.tb_layout.bar_rect.unite(self.tb_layout.prop_rect) else null;
+            const preview = magnifier.place(self.cursor, full, s, self.intent == .picker, bars);
+            const mw = preview.width();
+            const mh = preview.height();
             if (upload) |fn_up| {
                 var point: Point = undefined;
                 if (self.picker_source(&point)) |cpu_d| {
@@ -3470,7 +3443,7 @@ pub const OverlaySession = struct {
                     }
                 }
             }
-            self.magnifier_rect = .{ .left = mx, .top = my, .right = mx + mw, .bottom = my + mh };
+            self.magnifier_rect = preview;
             set_box(self.platform.context, mag_layer, self.magnifier_rect, 255, true);
         } else if (!show_mag) {
             self.magnifier_rect = .{};
@@ -3510,7 +3483,7 @@ pub const OverlaySession = struct {
             const hits_prop = !self.tb_layout.prop_rect.is_empty() and !badge_cand.intersect(self.tb_layout.prop_rect).is_empty();
             // A late snap can change the badge without a new pointer event.
             const mag = self.magnifier_rect;
-            if ((self.phase == .choosing or self.phase == .dragging_select) and !badge_cand.intersect(mag).is_empty()) {
+            if (show_mag and !badge_cand.intersect(mag).is_empty()) {
                 if (mag.right + gap + bw <= full.right) {
                     bx = mag.right + gap;
                 } else if (mag.left >= bw + gap) {

@@ -1222,6 +1222,10 @@ pub export fn snip_core_record_pause_available(bindings: *const [config.HOTKEY_C
 
 const record_region = @import("record/region.zig");
 
+pub export fn snip_core_record_guide(bar: *const record.Bar, border: bool, panning: bool) callconv(.c) record_region.Guide {
+    return record_region.guide(bar, border, panning);
+}
+
 pub export fn snip_core_record_drag(bar: *const record.Bar, initial: types.Rect, screen: types.Rect, edges: i32, dx: i32, dy: i32) callconv(.c) types.Rect {
     return record_region.drag(bar, initial, screen, edges, dx, dy);
 }

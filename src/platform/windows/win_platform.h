@@ -112,6 +112,11 @@ bool win_scene_present(win_display_slot_t *);
 void win_queue_pixels(win_display_slot_t *);
 bool win_read_pixels(win_display_slot_t *);
 
+typedef struct {
+    HWND hwnd;
+    RECT bounds, client;
+} win_snap_window_t;
+
 /* Global state for the Windows platform backend. */
 typedef struct {
     HINSTANCE instance;
@@ -125,8 +130,7 @@ typedef struct {
     } first, last;
     HWND picker_popup;
     win_display_slot_t slots[SNIP_MAX_DISPLAYS];
-    RECT snap_windows[SNIP_MAX_SNAP_RECTS * 2];
-    HWND snap_handles[SNIP_MAX_SNAP_RECTS * 2];
+    win_snap_window_t snap_windows[SNIP_MAX_SNAP_RECTS * 2];
     int32_t snap_mode;
     int32_t snap_count;
     HWND *pin_windows;
@@ -175,6 +179,7 @@ bool win_exclude_from_capture(HWND hwnd);
 #define OVERLAY_CLASS L"sniplite_next.overlay"
 bool win_overlay_register_class(HINSTANCE instance);
 void win_overlay_prepare(HINSTANCE instance);
+void win_confirm_capture_focus(HWND hwnd, bool opening);
 void win_overlay_stage(win_display_slot_t *slot);
 void win_overlay_prime(const RECT *bounds, int n, HWND *windows);
 void win_overlay_release(win_display_slot_t *slot);
@@ -223,6 +228,7 @@ void win_settings_show(void *ctx);
 bool win_prefs_active(void);
 
 /* Clipboard, file saving, Pin windows, OCR results and scrolling capture (win_io.c). */
+bool win_clipboard_open(HWND owner);
 bool win_clipboard_write_image(void *ctx, const uint32_t *px, int32_t w, int32_t h, int32_t stride);
 bool win_clipboard_write_text(void *ctx, const char *text_utf8, size_t len);
 bool win_save_named(const WCHAR *path, const uint32_t *px, int w, int h, int stride,
@@ -278,6 +284,7 @@ typedef struct {
     bool active, placed, tracking, move_cursor;
 } win_bar_drag_t;
 
+void win_bar_grab(HWND hwnd, LPARAM lp, win_bar_drag_t *drag);
 bool win_bar_drag(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp, win_bar_drag_t *drag);
 void win_bar_refresh_shortcuts(void);
 bool win_long_active(void);

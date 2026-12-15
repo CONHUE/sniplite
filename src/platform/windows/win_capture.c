@@ -892,8 +892,6 @@ bool win_capture_begin(void *ctx, snip_display_list_t *out_displays) {
     enum_monitor_ctx_t ectx = {.win = win, .out_list = out_displays};
     bool direct = snip_core_direct_capture();
     bool snap = !direct && !snip_core_picker_mode();
-    PTP_WORK work = snap ? CreateThreadpoolWork(collect_windows, win, NULL) : NULL;
-    if (work) SubmitThreadpoolWork(work);
     bool locked = gpu.enabled && TryAcquireSRWLockExclusive(&gpu.lock);
     if (locked) {
         /* An unrelated display event can expire the factory. Validate the
@@ -907,6 +905,10 @@ bool win_capture_begin(void *ctx, snip_display_list_t *out_displays) {
             f->status = duplicate_output(&gpu.outputs[i], f, changed);
         }
     }
+    /* Submit the desktop request before querying the window manager.
+     * Enumeration can overlap the wait for the first composition. */
+    PTP_WORK work = snap ? CreateThreadpoolWork(collect_windows, win, NULL) : NULL;
+    if (work) SubmitThreadpoolWork(work);
     if (ectx.count) {
         ectx.deadline = win_now_ms(win) + 36;
         if (!snap || !prime_desktop(&ectx)) acquire_frames(NULL, &ectx, NULL);
@@ -1023,7 +1025,9 @@ static BOOL CALLBACK snap_enum_proc(HWND hwnd, LPARAM lparam) {
 
     /* A transparent desktop mask may be first in z-order even though the
      * pointer belongs to the window underneath. Keep translucent windows. */
-    LONG ex = GetWindowLongW(hwnd, GWL_EXSTYLE);
+    WINDOWINFO info = { .cbSize = sizeof(info) };
+    if (!GetWindowInfo(hwnd, &info)) return TRUE;
+    DWORD ex = info.dwExStyle;
     if (ex & WS_EX_TRANSPARENT) return TRUE;
     if (ex & WS_EX_LAYERED) {
         BYTE alpha;
@@ -1034,8 +1038,7 @@ static BOOL CALLBACK snap_enum_proc(HWND hwnd, LPARAM lparam) {
 
     RECT r;
     if (window_bounds(hwnd, &r) && !IsRectEmpty(&r)) {
-        win->snap_handles[win->snap_count] = hwnd;
-        win->snap_windows[win->snap_count++] = r;
+        win->snap_windows[win->snap_count++] = (win_snap_window_t){ hwnd, r, info.rcClient };
     }
     return TRUE;
 }
@@ -1272,22 +1275,31 @@ static void CALLBACK snap_timer(HWND hwnd, UINT msg, UINT_PTR id, DWORD time) {
     if (changed) show_snap();
 }
 
-/* Clip each child to its parent's client, including mirrored windows. */
-static void native_controls(HWND parent, RECT clip) {
+/* A window may move after the screen freezes. Translate child bounds back
+ * to the captured client. A resized client no longer describes that image. */
+static void native_controls(HWND parent, RECT clip, RECT frozen) {
+    POINT pt = pending.request.point;
+    if (!IntersectRect(&clip, &clip, &frozen) || !PtInRect(&clip, pt)) return;
+    add_snap(&pending.native, clip);
+    WINDOWINFO info = { .cbSize = sizeof(info) };
+    if (!GetWindowInfo(parent, &info)) return;
+    int dx = frozen.left - info.rcClient.left, dy = frozen.top - info.rcClient.top;
+    if (info.rcClient.right + dx != frozen.right || info.rcClient.bottom + dy != frozen.bottom) return;
     for (int depth = 0; depth < 16; depth++) {
-        RECT client, bounds;
-        if (!GetClientRect(parent, &client)) break;
-        SetLastError(0);
-        if (!MapWindowPoints(parent, NULL, (POINT *)&client, 2) && GetLastError()) break;
-        if (!IntersectRect(&clip, &clip, &client) || !PtInRect(&clip, pending.request.point)) break;
-        if (!depth) add_snap(&pending.native, clip);
-        POINT local = pending.request.point;
-        SetLastError(0);
-        if (!MapWindowPoints(NULL, parent, &local, 1) && GetLastError()) break;
+        POINT local = { pt.x - frozen.left, pt.y - frozen.top };
+        if (info.dwExStyle & WS_EX_LAYOUTRTL) {
+            local = (POINT){ pt.x - dx, pt.y - dy };
+            SetLastError(0);
+            if (!MapWindowPoints(NULL, parent, &local, 1) && GetLastError()) break;
+        }
         HWND child = ChildWindowFromPointEx(parent, local, CWP_SKIPINVISIBLE | CWP_SKIPTRANSPARENT);
-        if (!child || child == parent || !GetWindowRect(child, &bounds) ||
-            !IntersectRect(&clip, &clip, &bounds) || !PtInRect(&clip, pending.request.point)) break;
+        if (!child || child == parent || !GetWindowInfo(child, &info)) break;
+        OffsetRect(&info.rcWindow, dx, dy);
+        if (!IntersectRect(&clip, &clip, &info.rcWindow) || !PtInRect(&clip, pt)) break;
         add_snap(&pending.native, clip);
+        frozen = info.rcClient;
+        OffsetRect(&frozen, dx, dy);
+        if (!IntersectRect(&clip, &clip, &frozen) || !PtInRect(&clip, pt)) break;
         parent = child;
     }
 }
@@ -1313,15 +1325,16 @@ void win_snap_query_async(void *ctx,
     HWND target = NULL;
     for (int i = 0; i < win->snap_count; i++) {
         RECT r;
-        if (!PtInRect(&win->snap_windows[i], pt) || !IntersectRect(&r, &m, &win->snap_windows[i])) continue;
+        const win_snap_window_t *window = &win->snap_windows[i];
+        if (!PtInRect(&window->bounds, pt) || !IntersectRect(&r, &m, &window->bounds)) continue;
         add_snap(&pending.native, r);
         if (win->snap_mode == 1) break;
-        HWND hwnd = win->snap_handles[i];
-        native_controls(hwnd, r);
+        HWND hwnd = window->hwnd;
+        native_controls(hwnd, r, window->client);
         if (win->snap_mode == 2 && win->daemon_hwnd && GetWindowThreadProcessId(hwnd, &q->pid) &&
             q->pid != GetCurrentProcessId()) {
             target = hwnd;
-            q->bounds = win->snap_windows[i];
+            q->bounds = window->bounds;
         }
         break;
     }

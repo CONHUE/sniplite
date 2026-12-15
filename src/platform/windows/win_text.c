@@ -148,7 +148,7 @@ static struct {
     HDC dc;
     const wchar_t *faces[4];
     wchar_t names[4][LF_FACESIZE];
-    HFONT fonts[4];
+    HFONT selected, fonts[4];
     snip_font_t keys[4];
     size_t next;
     HBITMAP dib;
@@ -173,19 +173,27 @@ static HDC select_font(const snip_font_t *font, const wchar_t *face) {
         if (!cache.dc) return NULL;
         SetBkMode(cache.dc, TRANSPARENT);
         SetTextColor(cache.dc, RGB(255, 255, 255));
+        SetBkColor(cache.dc, RGB(0, 0, 0));
     }
     for (size_t i = 0; i < ARRAYSIZE(cache.fonts); i++) {
         const snip_font_t *key = &cache.keys[i];
         if (cache.fonts[i] && key->pixel_size == font->pixel_size && key->bold == font->bold &&
             key->italic == font->italic && (cache.faces[i] == face || (custom && !lstrcmpW(cache.faces[i], face)))) {
-            SelectObject(cache.dc, cache.fonts[i]);
+            if (cache.selected != cache.fonts[i]) {
+                if (!SelectObject(cache.dc, cache.fonts[i])) return NULL;
+                cache.selected = cache.fonts[i];
+            }
             return cache.dc;
         }
     }
     HFONT hfont = create_win_font(font, face);
     if (!hfont) return NULL;
+    if (!SelectObject(cache.dc, hfont)) {
+        DeleteObject(hfont);
+        return NULL;
+    }
+    cache.selected = hfont;
     size_t index = cache.next++ % ARRAYSIZE(cache.fonts);
-    SelectObject(cache.dc, hfont);
     if (cache.fonts[index]) DeleteObject(cache.fonts[index]);
     cache.faces[index] = custom ? lstrcpynW(cache.names[index], face, LF_FACESIZE) : face;
     cache.keys[index] = *font;
@@ -271,6 +279,15 @@ done:
     return out;
 }
 
+/* Sum one row of the 3x3 filter. Bold expands the ink one subpixel to
+ * the right, including across cell boundaries but never across rows. */
+static inline unsigned triplet(const uint32_t *p, bool bold, bool first) {
+    unsigned a = (uint8_t)p[0], b = (uint8_t)p[1], c = (uint8_t)p[2];
+    if (!bold) return a + b + c;
+    unsigned left = first ? a : (uint8_t)p[-1];
+    return max(a, left) + max(b, a) + max(c, b);
+}
+
 /* Rasterize white antialiased GDI text on black into an 8-bit alpha mask. */
 void win_text_rasterize(void *ctx,
                         const snip_font_t *font,
@@ -309,7 +326,6 @@ void win_text_rasterize(void *ctx,
     }
 
     RECT clip = { 0, 0, w, h };
-    SetBkColor(dc, RGB(0, 0, 0));
     /* GDI accepts at most 8192 UTF-16 units per call. Never read the
      * previous line out of the shared bitmap after a failed draw. */
     for (int at = 0, x = k;;) {
@@ -331,16 +347,12 @@ void win_text_rasterize(void *ctx,
             for (int32_t x = 0; x < width; x++) dst[x] = (uint8_t)src[x];
             continue;
         }
-        for (int32_t x = 0; x < width; ++x, src += 3) {
-            unsigned coverage = 0;
-            for (int row = 0; row < 3; ++row) {
-                const uint32_t *p = src + (size_t)row * cache.width;
-                for (int col = 0; col < 3; ++col) {
-                    unsigned a = (uint8_t)p[col];
-                    if (font->bold && (x || col)) a = max(a, (uint8_t)p[col - 1]);
-                    coverage += a;
-                }
-            }
+        const uint32_t *mid = src + cache.width, *bottom = mid + cache.width;
+        for (int32_t x = 0; x < width; ++x) {
+            size_t i = (size_t)x * 3;
+            unsigned coverage = triplet(src + i, font->bold, x == 0) +
+                                triplet(mid + i, font->bold, x == 0) +
+                                triplet(bottom + i, font->bold, x == 0);
             dst[x] = (uint8_t)((coverage + 4) / 9);
         }
     }

@@ -39,6 +39,18 @@ static const GUID kPix24Bgr = {
     0x6fddc324, 0x4e03, 0x4bfe, { 0xb1, 0x85, 0x3d, 0x77, 0x76, 0x8d, 0xc9, 0x0c }
 };
 
+/* Clipboard viewers can hold the clipboard briefly. Bound the wait even
+ * on systems where a short Sleep takes an entire scheduler tick. */
+bool win_clipboard_open(HWND owner) {
+    if (OpenClipboard(owner)) return true;
+    DWORD start = GetTickCount();
+    do {
+        Sleep(8);
+        if (OpenClipboard(owner)) return true;
+    } while (GetTickCount() - start < 192);
+    return false;
+}
+
 /* Build the compatibility bitmap before taking ownership of the clipboard. */
 static HGLOBAL clipboard_dib(const uint32_t *px, int32_t w, int32_t h, int32_t stride) {
     if (!px || w <= 0 || h <= 0 || stride < w || (UINT)w > UINT32_MAX / 4 / (UINT)h) return NULL;
@@ -92,7 +104,7 @@ static bool publish_image(win_context_t *win, HGLOBAL dib, const uint8_t *png, s
         memcpy(dst, png, size);
         GlobalUnlock(native);
     }
-    if ((!png || format) && OpenClipboard(win ? win->daemon_hwnd : GetActiveWindow())) {
+    if ((!png || format) && win_clipboard_open(win ? win->daemon_hwnd : GetActiveWindow())) {
         if (EmptyClipboard()) {
             if (native && SetClipboardData(format, native)) native = NULL;
             if (SetClipboardData(CF_DIB, dib)) dib = NULL;
@@ -308,7 +320,7 @@ static bool publish_text(HWND hwnd, HGLOBAL mem, const WCHAR *buf, const POINT *
     if (at && ready) lstrcpynW(preview, buf, ARRAYSIZE(preview));
     if (ready) GlobalUnlock(mem);
     bool ok = false;
-    if (ready && OpenClipboard(hwnd)) {
+    if (ready && win_clipboard_open(hwnd)) {
         ok = EmptyClipboard() && SetClipboardData(CF_UNICODETEXT, mem);
         CloseClipboard();
     }
@@ -1522,7 +1534,7 @@ static bool read_pin_file(pin_bitmap_t *out, const wchar_t *path) {
 
 /* Release the clipboard before decoding a file or opening a window. */
 static bool read_pin_clipboard(win_context_t *win, pin_bitmap_t *image) {
-    if (!OpenClipboard(win->daemon_hwnd)) return false;
+    if (!win_clipboard_open(win->daemon_hwnd)) return false;
     wchar_t path[MAX_PATH] = {0};
     WCHAR *text = NULL;
     bool large = false;
@@ -2049,6 +2061,12 @@ void win_ocr_show_result(void *ctx, const char *text, size_t len) {
 /* Non-activating bars do not receive the foreground app's Alt events.
  * Watch the modifier only while the pointer is over a bar. The timer also
  * tracks drags outside a background window, where capture is limited. */
+void win_bar_grab(HWND hwnd, LPARAM lp, win_bar_drag_t *drag) {
+    drag->grab = (POINT){ (short)LOWORD(lp), (short)HIWORD(lp) };
+    drag->active = true;
+    SetCapture(hwnd);
+}
+
 bool win_bar_drag(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp, win_bar_drag_t *drag) {
     enum { TIMER_DRAG = 3 };
     if (msg == WM_CAPTURECHANGED || msg == WM_CANCELMODE || (msg == WM_SHOWWINDOW && !wp)) {
@@ -2067,11 +2085,7 @@ bool win_bar_drag(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp, win_bar_drag_t *dra
     }
     if (!drag->tracking) drag->tracking = SetTimer(hwnd, TIMER_DRAG, 32, NULL) != 0;
     bool alt = (msg == WM_LBUTTONDOWN ? GetKeyState(VK_MENU) : GetAsyncKeyState(VK_MENU)) < 0;
-    if (msg == WM_LBUTTONDOWN && alt) {
-        drag->grab = (POINT){ (short)LOWORD(lp), (short)HIWORD(lp) };
-        drag->active = true;
-        SetCapture(hwnd);
-    }
+    if (msg == WM_LBUTTONDOWN && alt) win_bar_grab(hwnd, lp, drag);
     bool active = drag->active;
     if (active && msg != WM_SETCURSOR) {
         RECT r;

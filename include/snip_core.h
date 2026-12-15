@@ -207,6 +207,10 @@ enum {
     SNIP_REC_CLICK, SNIP_REC_TIMER, SNIP_REC_START, SNIP_REC_CANCEL,
     SNIP_REC_MUTE, SNIP_REC_PAUSE, SNIP_REC_DISCARD, SNIP_REC_STOP
 };
+enum {
+    SNIP_GUIDE_HIDDEN, SNIP_GUIDE_EDITABLE, SNIP_GUIDE_WAITING, SNIP_GUIDE_RECORDING, SNIP_GUIDE_PAUSED
+};
+int32_t snip_core_record_guide(const snip_record_bar_t *bar, bool border, bool panning);
 /* Top-left physical pixels. Edges L/T/R/B use bits 1/2/4/8, all four move. */
 snip_rect_t snip_core_record_drag(const snip_record_bar_t *bar, snip_rect_t initial,
                                   snip_rect_t screen, int32_t edges, int32_t dx, int32_t dy);

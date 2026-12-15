@@ -5,6 +5,21 @@ const types = @import("../platform/platform.zig");
 const Rect = types.Rect;
 const Bar = @import("session.zig").Bar;
 
+// A hidden border reappears for the duration of a pan. Only the initial
+// selection has resize handles, even when the encoder is paused.
+pub const Guide = enum(i32) { hidden, editable, waiting, recording, paused };
+
+pub fn guide(bar: *const Bar, border: bool, panning: bool) Guide {
+    if (!border and !panning and bar.phase != .idle) return .hidden;
+    return switch (bar.phase) {
+        .countdown, .preparing => .waiting,
+        .recording, .recovering => .recording,
+        .paused => .paused,
+        .finalizing => .hidden,
+        .idle => .editable,
+    };
+}
+
 const left = 1;
 const top = 2;
 const right = 4;
