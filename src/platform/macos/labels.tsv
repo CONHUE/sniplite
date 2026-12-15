@@ -112,3 +112,4 @@ Mic	麦克风	麥克風	マイク	마이크	Micro	Mikro	Micro
 Both	全部	全部	両方	모두	Les deux	Beide	Ambos
 %@ (partial audio: %@)	%@（部分录音：%@）	%@（部分錄音：%@）	%@（音声の一部のみ：%@）	%@ (일부만 녹음: %@)	%@ (audio partiel : %@)	%@ (Teilaufnahme: %@)	%@ (audio parcial: %@)
 %@ (audio: %@)	%@（音轨：%@）	%@（音軌：%@）	%@（音声：%@）	%@ (오디오: %@)	%@ (audio : %@)	%@ (Audio: %@)	%@ (audio: %@)
+Remove border	去除边框	移除邊框	枠線を削除	테두리 제거	Supprimer la bordure	Rahmen entfernen	Quitar el borde
