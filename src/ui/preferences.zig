@@ -22,6 +22,9 @@ pub const PREF_ID_PICKER_HEX: u32 = 111;
 pub const PREF_ID_PIN_TEXT: u32 = 112;
 pub const PREF_ID_IMAGE_FORMAT: u32 = 113;
 pub const PREF_ID_AUTO_UPDATE: u32 = 114;
+pub const PREF_ID_PIN_BORDER: u32 = 115;
+pub const PREF_ID_PIN_SHADOW: u32 = 116;
+pub const PREF_ID_HOTKEY_PRIORITY: u32 = 117;
 
 pub const PAGE_GENERAL: u32 = 0;
 pub const PAGE_CAPTURE: u32 = 1;
@@ -37,7 +40,7 @@ pub const PAGE_ABOUT: u32 = 9;
 // Mutable snapshot buffer backing the C ABI PrefSchema pointer.
 pub const SchemaBuilder = struct {
     page_titles: [10][*:0]const u8 = undefined,
-    items: [19]types.PrefItem = undefined,
+    items: [22]types.PrefItem = undefined,
 
     // Populate the unified declarative schema from live runtime config.
     pub fn build(self: *SchemaBuilder, cfg: *const config.Config) types.PrefSchema {
@@ -134,6 +137,22 @@ pub const SchemaBuilder = struct {
                 .label_utf8 = i18n.text(lang, .pref_pin_text),
                 .bool_value = cfg.pin_text_enabled,
             },
+            .{
+                .item_id = PREF_ID_PIN_BORDER,
+                .page_index = PAGE_PIN,
+                .kind = .toggle,
+                .platform_mask = types.PLAT_ALL,
+                .label_utf8 = i18n.text(lang, .pin_border),
+                .bool_value = cfg.pin_border,
+            },
+            .{
+                .item_id = PREF_ID_PIN_SHADOW,
+                .page_index = PAGE_PIN,
+                .kind = .toggle,
+                .platform_mask = types.PLAT_ALL,
+                .label_utf8 = i18n.text(lang, .pin_shadow),
+                .bool_value = cfg.pin_shadow,
+            },
             // Page 3: Record
             .{
                 .item_id = 301,
@@ -161,6 +180,14 @@ pub const SchemaBuilder = struct {
                 .bool_value = cfg.ocr_enabled,
             },
             // Page 6: Hotkeys
+            .{
+                .item_id = PREF_ID_HOTKEY_PRIORITY,
+                .page_index = PAGE_HOTKEYS,
+                .kind = .toggle,
+                .platform_mask = types.PLAT_ALL,
+                .label_utf8 = i18n.text(lang, .hotkey_priority),
+                .bool_value = cfg.hotkey_priority,
+            },
             .{
                 .item_id = PREF_ID_YIELD_FULLSCREEN,
                 .page_index = PAGE_HOTKEYS,
@@ -237,6 +264,9 @@ pub fn apply_change(cfg: *config.Config, item_id: u32, bool_value: bool, int_val
         PREF_ID_IMAGE_FORMAT => cfg.default_format = if (int_value == 1) .jpeg else .png,
         PREF_ID_PIN_TOP => cfg.pin_always_on_top = bool_value,
         PREF_ID_PIN_TEXT => cfg.pin_text_enabled = bool_value,
+        PREF_ID_PIN_BORDER => cfg.pin_border = bool_value,
+        PREF_ID_PIN_SHADOW => cfg.pin_shadow = bool_value,
+        PREF_ID_HOTKEY_PRIORITY => cfg.hotkey_priority = bool_value,
         PREF_ID_YIELD_FULLSCREEN => cfg.yield_hotkey_fullscreen = bool_value,
         PREF_ID_LOW_MEMORY => cfg.capture_gdi = bool_value,
         PREF_ID_OCR_ENABLED => cfg.ocr_enabled = bool_value,

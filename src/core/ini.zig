@@ -57,6 +57,8 @@ const Key = enum(u8) {
     image_format,
     pin_top,
     pin_text,
+    pin_border,
+    pin_shadow,
     rec_dir,
     rec_previous,
     last_dir,
@@ -74,6 +76,7 @@ const Key = enum(u8) {
     picker_live,
     ocr_enabled,
     ocr_preserve_table,
+    hotkey_priority,
     block_fullscreen,
     tool_shape,
     tool_brush,
@@ -92,8 +95,9 @@ const flags = [_]struct { Key, Text }{
     .{ .open_capture, "open_capture_on_launch" },   .{ .also_save, "also_save_on_copy" },              .{ .double_click_copy, "auto_copy_on_double_click" },
     .{ .app_name, "app_name_prefix" },              .{ .rotate, "rotate_selection" },                  .{ .remember_tools, "remember_tools" },
     .{ .hdr_output, "hdr_output" },                 .{ .pin_top, "pin_always_on_top" },                .{ .pin_text, "pin_text_enabled" },
-    .{ .rec_border, "rec_border" },                 .{ .rec_cursor, "rec_cursor" },                    .{ .rec_click_fx, "rec_click_fx" },
-    .{ .color_hex, "picker_hex_default" },          .{ .picker_live, "picker_live" },                  .{ .ocr_enabled, "ocr_enabled" },
+    .{ .pin_border, "pin_border" },                 .{ .pin_shadow, "pin_shadow" },                    .{ .rec_border, "rec_border" },
+    .{ .rec_cursor, "rec_cursor" },                 .{ .rec_click_fx, "rec_click_fx" },                .{ .color_hex, "picker_hex_default" },
+    .{ .picker_live, "picker_live" },               .{ .ocr_enabled, "ocr_enabled" },                  .{ .hotkey_priority, "hotkey_priority" },
     .{ .ocr_preserve_table, "ocr_preserve_table" }, .{ .block_fullscreen, "yield_hotkey_fullscreen" },
 };
 const hk = std.meta.fieldNames(Key).len;

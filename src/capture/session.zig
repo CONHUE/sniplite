@@ -3287,7 +3287,7 @@ pub const OverlaySession = struct {
                     const reuse = area.equals(self.canvas_bounds) and sel.equals(self.canvas_area);
                     const repaint = if (reuse) self.damage orelse Damage{ .outer = area } else Damage{ .outer = area };
                     var patches: Damage.Patches = undefined;
-                    const changed = repaint.patches(area, &patches);
+                    const changed = repaint.patches(area, &self.annotations, &patches);
                     for (changed) |clip| {
                         if (clip.is_empty()) continue;
                         surf.clip = clip;

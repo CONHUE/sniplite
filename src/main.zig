@@ -55,6 +55,9 @@ const NativeSettings = extern struct {
     hdr_output: bool,
     ocr_enabled: bool,
     save_jpeg: bool,
+    pin_border: bool,
+    pin_shadow: bool,
+    hotkey_priority: bool,
 };
 
 const app = @import("core/app.zig");
@@ -449,6 +452,9 @@ fn native_settings(cfg: *const config.Config, has_ocr: bool) NativeSettings {
         .yield_fullscreen = cfg.yield_hotkey_fullscreen,
         .pin_top = cfg.pin_always_on_top,
         .pin_text = cfg.pin_text_enabled,
+        .pin_border = cfg.pin_border,
+        .pin_shadow = cfg.pin_shadow,
+        .hotkey_priority = cfg.hotkey_priority,
         .rec_border = cfg.rec_border,
         .rec_cursor = cfg.rec_cursor,
         .app_prefix = cfg.app_name_prefix,

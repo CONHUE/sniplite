@@ -55,7 +55,34 @@ pub const Damage = struct {
 
     pub const Patches = [96]Rect;
 
-    pub fn patches(self: Damage, area: Rect, out: *Patches) []const Rect {
+    // A change under a lens also changes its distant display. Append the
+    // display separately so the space between the two stays untouched.
+    pub fn patches(self: Damage, area: Rect, list: *const AnnotationList, out: *Patches) []const Rect {
+        const base = self.direct_patches(area, out);
+        if (base.len == 0 or (base.len == 1 and base[0].equals(area))) return base;
+        var n = base.len;
+        for (list.items.items) |*a| {
+            if (a.tool != .lens) continue;
+            const lens = a.lens(area);
+            if (lens.display.is_empty()) continue;
+            for (base) |r| {
+                if (!r.intersect(lens.sample).is_empty()) break;
+            } else continue;
+            for (out[0..n]) |r| {
+                if (r.intersect(lens.display).equals(lens.display)) break;
+            } else {
+                if (n == out.len) {
+                    out[0] = area;
+                    return out[0..1];
+                }
+                out[n] = lens.display;
+                n += 1;
+            }
+        }
+        return out[0..n];
+    }
+
+    fn direct_patches(self: Damage, area: Rect, out: *Patches) []const Rect {
         const r = self.outer.intersect(area);
         if (r.is_empty()) return out[0..0];
         if (self.shape != null and self.previous != null and r.width() * r.height() >= 256 * 1024) {

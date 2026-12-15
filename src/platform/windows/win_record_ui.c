@@ -23,10 +23,10 @@ typedef struct {
     int folder_len;
     snip_record_bar_t bar;
     win_bar_drag_t drag;
-    RECT monitor, work, selection, region, drag_rect;
+    RECT monitor, work, selection, region, drag_rect, frame;
     POINT drag_point;
     LONG cursor, mute, complete, decision;
-    int edges, frame_t;
+    int edges, frame_t, frame_style;
     bool dialog, border, panning;
     UINT shortcuts;
     HRESULT result;
@@ -107,10 +107,9 @@ static RECT rec_bar_work(RECT *r) {
     return GetMonitorInfoW(MonitorFromRect(r, MONITOR_DEFAULTTONEAREST), &mi) ? mi.rcWork : g_rec.work;
 }
 
-static void rec_layout(void) {
+static POINT bar_position(int w, int h) {
     RECT area = g_rec.region, work = g_rec.work;
-    snip_size_t extent = snip_core_record_size(&g_rec.bar, g_rec.params.scale);
-    int w = extent.width, h = extent.height, gap = g_rec.frame_t + px(6);
+    int gap = g_rec.frame_t + px(6);
     int x = area.right - w, y = area.bottom + gap;
     if (y + h > work.bottom) y = area.top - h - gap;
     if (y < work.top) {
@@ -123,9 +122,20 @@ static void rec_layout(void) {
         x = placed.left;
         y = placed.top;
     }
-    SetWindowPos(g_rec.bar_hwnd, HWND_TOPMOST, fit(x, work.left, work.right, w),
-        fit(y, work.top, work.bottom, h), w, h, SWP_NOACTIVATE | SWP_SHOWWINDOW);
+    return (POINT){fit(x, work.left, work.right, w), fit(y, work.top, work.bottom, h)};
+}
+
+static void rec_layout(void) {
+    snip_size_t extent = snip_core_record_size(&g_rec.bar, g_rec.params.scale);
+    int w = extent.width, h = extent.height;
+    POINT p = bar_position(w, h);
+    RECT last;
+    bool resized = !GetClientRect(g_rec.bar_hwnd, &last) || last.right != w || last.bottom != h;
+    UINT flags = SWP_NOACTIVATE | SWP_SHOWWINDOW;
+    if (g_rec.edges && !resized) flags |= SWP_NOZORDER | SWP_NOSIZE;
+    SetWindowPos(g_rec.bar_hwnd, HWND_TOPMOST, p.x, p.y, w, h, flags);
     InvalidateRect(g_rec.bar_hwnd, NULL, FALSE);
+    if (resized) UpdateWindow(g_rec.bar_hwnd);
 }
 
 /* The ring is a window region. Tile a small diagonal stripe instead of
@@ -150,12 +160,21 @@ static int guide_style(void) {
     return snip_core_record_guide(&g_rec.bar, g_rec.border, g_rec.panning);
 }
 
+/* Only reserve extra space during a resize. Leave room in both directions
+ * so a drag around a capacity boundary won't alternate between two sizes. */
+static int guide_capacity(int length, int current) {
+    if (!ready() || !g_rec.edges) return length;
+    if (current >= length && current - length < 192) return current;
+    return length + 96;
+}
+
 static void rec_frame(void) {
     HWND hwnd = g_rec.guide_hwnd;
     int style = guide_style();
     bool edit = style == SNIP_GUIDE_EDITABLE;
-    int t = g_rec.frame_t = edit ? MAXI(5, px(6)) : MAXI(2, px(3));
+    int t = edit ? MAXI(5, px(6)) : MAXI(2, px(3));
     if (style == SNIP_GUIDE_HIDDEN) {
+        g_rec.frame_style = style;
         ShowWindow(hwnd, SW_HIDE);
         return;
     }
@@ -164,22 +183,47 @@ static void rec_frame(void) {
         if (g_rec.stripe) DeleteObject(g_rec.stripe);
         g_rec.stripe = NULL;
     }
-    RECT r = g_rec.region, last;
-    int w = r.right - r.left + 2 * t, h = r.bottom - r.top + 2 * t;
-    GetClientRect(hwnd, &last);
-    if (w != last.right || h != last.bottom) {
+    RECT r = g_rec.region, last = g_rec.frame;
+    InflateRect(&r, t, t);
+    int w = r.right - r.left, h = r.bottom - r.top;
+    bool reshape = w != last.right - last.left || h != last.bottom - last.top || t != g_rec.frame_t;
+    if (reshape) {
         HRGN ring = CreateRectRgn(0, 0, w, h);
         HRGN hole = CreateRectRgn(t, t, w - t, h - t);
         bool ok = ring && hole && CombineRgn(ring, ring, hole, RGN_DIFF) != ERROR && SetWindowRgn(hwnd, ring, FALSE);
         if (hole) DeleteObject(hole);
         if (!ok) {
             if (ring) DeleteObject(ring);
+            g_rec.frame_style = SNIP_GUIDE_HIDDEN;
             ShowWindow(hwnd, SW_HIDE);
             return;
         }
     }
-    SetWindowPos(hwnd, HWND_TOPMOST, r.left - t, r.top - t, w, h, SWP_NOACTIVATE | SWP_SHOWWINDOW);
-    InvalidateRect(hwnd, NULL, FALSE);
+    /* The region, hit tests and stripe pattern use exact physical pixels.
+     * Reuse the layered surface across small resizes instead of allocating
+     * a monitor-sized surface on every mouse move. */
+    RECT client = {0};
+    GetClientRect(hwnd, &client);
+    int width = guide_capacity(w, client.right);
+    int height = guide_capacity(h, client.bottom);
+    bool resize = width != client.right || height != client.bottom;
+    bool show = g_rec.frame_style == SNIP_GUIDE_HIDDEN;
+    g_rec.frame = r;
+    g_rec.frame_t = t;
+    if (resize || show || r.left != last.left || r.top != last.top) {
+        UINT flags = SWP_NOACTIVATE | (show ? SWP_SHOWWINDOW : SWP_NOZORDER);
+        flags |= resize ? SWP_NOCOPYBITS | SWP_NOREDRAW : SWP_NOSIZE;
+        if (!SetWindowPos(hwnd, HWND_TOPMOST, r.left, r.top, width, height, flags)) {
+            SetRectEmpty(&g_rec.frame);
+            g_rec.frame_style = SNIP_GUIDE_HIDDEN;
+            ShowWindow(hwnd, SW_HIDE);
+            return;
+        }
+    }
+    if (reshape || resize || style != g_rec.frame_style) {
+        g_rec.frame_style = style;
+        RedrawWindow(hwnd, NULL, NULL, RDW_INVALIDATE | RDW_NOERASE | RDW_UPDATENOW);
+    }
 }
 
 void win_record_set_border(bool visible) {
@@ -188,22 +232,9 @@ void win_record_set_border(bool visible) {
     if (!ready() && g_rec.bar.phase != SNIP_REC_FINALIZING) rec_frame();
 }
 
-static void rec_select(RECT rect) {
-    g_rec.selection = rect;
-    snip_record_bar_t *b = &g_rec.bar;
-    if (ready()) g_rec.params.format = b->format;
-    RECT r = rec_format_region(rect, g_rec.params.format);
-    g_rec.region = r;
-    b->width = r.right - r.left;
-    b->height = r.bottom - r.top;
-    InterlockedExchange64(&g_rec.origin, (LONG64)(((ULONGLONG)(DWORD)r.top << 32) | (DWORD)r.left));
-    rec_frame();
-    if (g_rec.bar.phase != SNIP_REC_COUNTDOWN) rec_layout();
-    else {
-        int side = px(92);
-        SetWindowPos(g_rec.popup, HWND_TOPMOST, (r.left + r.right - side) / 2,
-            (r.top + r.bottom - side) / 2, side, side, SWP_NOACTIVATE | SWP_SHOWWINDOW);
-    }
+static POINT countdown_position(int side) {
+    RECT r = g_rec.region;
+    return (POINT){(r.left + r.right - side) / 2, (r.top + r.bottom - side) / 2};
 }
 
 static void rec_pan_layout(void) {
@@ -212,14 +243,62 @@ static void rec_pan_layout(void) {
         r.right - r.left, r.bottom - r.top, SWP_NOACTIVATE | SWP_SHOWWINDOW);
 }
 
-static int frame_edges(HWND hwnd, POINT p) {
-    RECT r;
-    GetWindowRect(hwnd, &r);
+static int frame_edges(POINT p) {
+    RECT r = g_rec.frame;
     int corner = g_rec.frame_t + px(18);
     int edges = p.x < r.left + corner ? EDGE_L : p.x >= r.right - corner ? EDGE_R : 0;
     edges |= p.y < r.top + corner ? EDGE_T : p.y >= r.bottom - corner ? EDGE_B : 0;
     int third = (r.right - r.left) / 3;
     return edges == EDGE_T && p.x >= r.left + third && p.x <= r.right - third ? MOVE_FRAME : edges;
+}
+
+/* Moving a selection changes no artwork. Keep all surfaces intact and
+ * submit their origins together, including the optional Alt hit target. */
+static bool move_region(void) {
+    RECT r = g_rec.region;
+    UINT flags = SWP_NOACTIVATE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOOWNERZORDER;
+    HDWP batch = BeginDeferWindowPos(3);
+    if (batch && g_rec.frame_style != SNIP_GUIDE_HIDDEN)
+        batch = DeferWindowPos(batch, g_rec.guide_hwnd, NULL, r.left - g_rec.frame_t, r.top - g_rec.frame_t, 0, 0, flags);
+    if (batch && g_rec.panning)
+        batch = DeferWindowPos(batch, g_rec.pan, NULL, r.left, r.top, 0, 0, flags);
+    if (batch && g_rec.bar.phase == SNIP_REC_COUNTDOWN) {
+        POINT pos = countdown_position(px(92));
+        batch = DeferWindowPos(batch, g_rec.popup, NULL, pos.x, pos.y, 0, 0, flags);
+    } else if (batch && !g_rec.drag.placed) {
+        snip_size_t size = snip_core_record_size(&g_rec.bar, g_rec.params.scale);
+        POINT pos = bar_position(size.width, size.height);
+        batch = DeferWindowPos(batch, g_rec.bar_hwnd, NULL, pos.x, pos.y, 0, 0, flags);
+    }
+    if (!batch || !EndDeferWindowPos(batch)) return false;
+    g_rec.frame = r;
+    InflateRect(&g_rec.frame, g_rec.frame_t, g_rec.frame_t);
+    return true;
+}
+
+/* Publish the aligned capture origin once. Only the window geometry
+ * depends on whether this was a move, resize or toolbar action. */
+static void rec_select(RECT rect, bool dragging) {
+    snip_record_bar_t *b = &g_rec.bar;
+    if (ready()) g_rec.params.format = b->format;
+    RECT r = rec_format_region(rect, g_rec.params.format);
+    g_rec.selection = rect;
+    if (dragging && EqualRect(&r, &g_rec.region)) return;
+    bool moved = dragging && b->width == r.right - r.left && b->height == r.bottom - r.top;
+    g_rec.region = r;
+    b->width = r.right - r.left;
+    b->height = r.bottom - r.top;
+    InterlockedExchange64(&g_rec.origin, (LONG64)(((ULONGLONG)(DWORD)r.top << 32) | (DWORD)r.left));
+    if (moved && guide_style() == g_rec.frame_style && move_region()) return;
+
+    rec_frame();
+    if (b->phase != SNIP_REC_COUNTDOWN) rec_layout();
+    else {
+        int side = px(92);
+        POINT p = countdown_position(side);
+        SetWindowPos(g_rec.popup, HWND_TOPMOST, p.x, p.y, side, side, SWP_NOACTIVATE | SWP_SHOWWINDOW);
+    }
+    if (g_rec.panning) rec_pan_layout();
 }
 
 static void rec_drag(POINT p) {
@@ -228,10 +307,7 @@ static void rec_drag(POINT p) {
     snip_rect_t next = snip_core_record_drag(&g_rec.bar,
         (snip_rect_t){r.left, r.top, r.right, r.bottom}, (snip_rect_t){m.left, m.top, m.right, m.bottom}, e, dx, dy);
     r = (RECT){next.left, next.top, next.right, next.bottom};
-    if (!EqualRect(&r, &g_rec.selection)) {
-        rec_select(r);
-        if (g_rec.panning) rec_pan_layout();
-    }
+    if (!EqualRect(&r, &g_rec.selection)) rec_select(r, true);
 }
 
 static bool can_pan(void) {
@@ -289,7 +365,7 @@ static LRESULT CALLBACK rec_guide_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp
             return 0;
         case WM_SETCURSOR: {
             if (pan || !ready() || !GetCursorPos(&p)) break;
-            int e = g_rec.edges ? g_rec.edges : frame_edges(hwnd, p);
+            int e = g_rec.edges ? g_rec.edges : frame_edges(p);
             LPCWSTR cursor = e == MOVE_FRAME ? IDC_SIZEALL :
                 e == (EDGE_L | EDGE_T) || e == (EDGE_R | EDGE_B) ? IDC_SIZENWSE :
                 e == (EDGE_R | EDGE_T) || e == (EDGE_L | EDGE_B) ? IDC_SIZENESW :
@@ -302,26 +378,32 @@ static LRESULT CALLBACK rec_guide_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp
                 g_rec.drag_point = message_point();
                 g_rec.drag_rect = g_rec.selection;
                 g_rec.panning = pan;
-                g_rec.edges = pan ? MOVE_FRAME : frame_edges(hwnd, g_rec.drag_point);
+                g_rec.edges = pan ? MOVE_FRAME : frame_edges(g_rec.drag_point);
                 SetCapture(hwnd);
             }
             return 0;
         case WM_MOUSEMOVE:
         case WM_LBUTTONUP:
-            if (g_rec.edges && (pan ? g_rec.panning && can_pan() : ready())) rec_drag(message_point());
+            if (g_rec.edges && (pan ? g_rec.panning && can_pan() : ready())) {
+                /* Follow the newest position while dragging, but commit the
+                 * exact queued release even if the pointer has moved on. */
+                if (msg == WM_LBUTTONUP || GetAsyncKeyState(VK_LBUTTON) >= 0 || !GetCursorPos(&p))
+                    p = message_point();
+                rec_drag(p);
+            }
             if (msg == WM_LBUTTONUP && GetCapture() == hwnd) ReleaseCapture();
             return 0;
         case WM_CAPTURECHANGED:
             g_rec.edges = 0;
             g_rec.panning = false;
-            if (pan && guide_style() == SNIP_GUIDE_HIDDEN) ShowWindow(g_rec.guide_hwnd, SW_HIDE);
+            if (pan && guide_style() == SNIP_GUIDE_HIDDEN) rec_frame();
             return 0;
         case WM_PAINT: {
             if (pan) break;
             PAINTSTRUCT ps;
             HDC dc = BeginPaint(hwnd, &ps);
-            RECT r;
-            GetClientRect(hwnd, &r);
+            RECT r = g_rec.frame;
+            OffsetRect(&r, -r.left, -r.top);
             int style = guide_style();
             bool striped = style == SNIP_GUIDE_EDITABLE || style == SNIP_GUIDE_PAUSED;
             if (striped && !g_rec.stripe) g_rec.stripe = stripe_brush(style == SNIP_GUIDE_PAUSED);
@@ -633,7 +715,7 @@ static void rec_pause(bool pause) {
     bool ok = pause ? SetEvent(g_rec.pause) : ResetEvent(g_rec.pause);
     if (!snip_core_record_ack(&g_rec.bar, ok, GetTickCount64())) return;
     SetEvent(g_rec.changed);
-    if (g_rec.guide_hwnd) InvalidateRect(g_rec.guide_hwnd, NULL, FALSE);
+    if (g_rec.guide_hwnd) rec_frame();
     InvalidateRect(g_rec.bar_hwnd, NULL, FALSE);
     rec_tip();
 }
@@ -654,7 +736,7 @@ static void rec_action(int id) {
     switch (effect) {
         case SNIP_FX_IGNORE: return;
         case SNIP_FX_LAYOUT:
-            rec_select(g_rec.selection);
+            rec_select(g_rec.selection, false);
             break;
         case SNIP_FX_CURSOR:
             InterlockedExchange(&g_rec.cursor, b->cursor);
@@ -677,7 +759,7 @@ static void rec_action(int id) {
                 ShowWindow(g_rec.bar_hwnd, SW_HIDE);
                 popup_font(true);
                 SetLayeredWindowAttributes(g_rec.popup, 0, 232, LWA_ALPHA);
-                rec_select(g_rec.selection);
+                rec_select(g_rec.selection, false);
                 InvalidateRect(g_rec.popup, NULL, FALSE);
                 // H.264 driver setup can take most of a second on a cold start.
                 if (g_rec.params.format != REC_FORMAT_MP4 || (record_temp() && record_prepare(true))) return;
@@ -756,7 +838,7 @@ static LRESULT CALLBACK rec_bar_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) 
             if (b->phase == SNIP_REC_FINALIZING || g_rec.dialog) return 0;
             if (msg == REC_WM_STARTED) {
                 if (!snip_core_record_started(b, (ULONGLONG)lp)) return 0;
-                if (g_rec.guide_hwnd) InvalidateRect(g_rec.guide_hwnd, NULL, FALSE);
+                if (g_rec.guide_hwnd) rec_frame();
                 snip_core_record_audio(b, (int)wp, 0);
             } else if (!snip_core_record_audio(b, (int)lp, (int)wp)) return 0;
             rec_pointer(hwnd, SNIP_POINTER_MOVE, 0);
@@ -865,7 +947,9 @@ void win_record_start(void *ctx, int32_t display_index, snip_rect_t region, bool
         return;
     }
     popup_font(false);
-    SetLayeredWindowAttributes(g_rec.guide_hwnd, 0, 255, LWA_ALPHA);
+    /* Unpainted pixels in a resized layered window start black. Black is
+     * never part of a guide, so keep those pixels transparent. */
+    SetLayeredWindowAttributes(g_rec.guide_hwnd, 0, 255, LWA_COLORKEY | LWA_ALPHA);
     SetLayeredWindowAttributes(g_rec.popup, 0, 255, LWA_ALPHA);
     SetWindowDisplayAffinity(g_rec.bar_hwnd, WDA_EXCLUDEFROMCAPTURE);
     SetWindowDisplayAffinity(g_rec.popup, WDA_EXCLUDEFROMCAPTURE);
@@ -874,5 +958,5 @@ void win_record_start(void *ctx, int32_t display_index, snip_rect_t region, bool
         SetTimer(g_rec.pan, TIMER_PAN, 16, NULL);
     }
     win_record_shortcuts(true);
-    rec_select(area);
+    rec_select(area, false);
 }

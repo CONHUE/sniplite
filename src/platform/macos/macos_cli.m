@@ -131,7 +131,7 @@ static NSDictionary *cli_status(void) {
     for (unsigned i = 0; i < SNIP_HOTKEY_COUNT; ++i) {
         char label[32] = {0};
         if (!cli_once) snip_core_hotkey_label(i, label);
-        bool ok = released || !g_bindings[i].key || g_hotkeys[i] != NULL;
+        bool ok = released || !g_bindings[i].key || shortcut_active(i);
         keys[@(names[i])] = @{@"key":*label ? @(label) : @"none", @"ok":@(ok)};
     }
     macos_timing_t t = cli_host->last;
@@ -262,7 +262,7 @@ static void cli_dispatch(int fd, const cli_request_t *r) {
         }
         if (r->verb == CLI_START && !active && !g_hotkeys_disabled && !g_yielding)
             for (unsigned i = 0; i < SNIP_HOTKEY_COUNT; ++i)
-                if (g_bindings[i].key && !g_hotkeys[i]) code = CLI_HOTKEY;
+                if (g_bindings[i].key && !shortcut_active(i)) code = CLI_HOTKEY;
         cli_reply(fd, code, r->json ? cli_status() : nil);
         return;
     }

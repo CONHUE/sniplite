@@ -305,6 +305,7 @@ void win_record_shutdown(void);
 void win_record_start(void *ctx, int32_t display_index, snip_rect_t region, bool as_gif);
 const WCHAR *win_config_name(void);
 void win_apply_preferences(void);
+bool win_priority_sync(HWND target, const DWORD *keys);
 void win_refresh_appearance(void);
 void win_tray_restore(void);
 WCHAR *win_process_name(DWORD pid, WCHAR path[MAX_PATH]);

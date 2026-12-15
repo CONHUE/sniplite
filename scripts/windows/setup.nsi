@@ -29,6 +29,7 @@ VIAddVersionKey "LegalCopyright" "sniplite contributors"
 !define ARP "Software\Microsoft\Windows\CurrentVersion\Uninstall\SnipLite"
 !define RUN "Software\Microsoft\Windows\CurrentVersion\Run"
 !define LINK "$SMPROGRAMS\sniplite\sniplite.lnk"
+!define DESKTOP_LINK "$DESKTOP\sniplite.lnk"
 !define MAIN "sniplite.exe"
 !define UNINST "sniplite-uninstall.exe"
 
@@ -189,6 +190,18 @@ Function InstallFiles
     ${EndIf}
     IfErrors 0 +2
     StrCpy $6 1
+    ; Respect an existing link and never recreate a deleted one on upgrade.
+    ${If} $Previous == ""
+    ${AndIfNot} ${FileExists} "${DESKTOP_LINK}"
+        ClearErrors
+        CreateShortcut "${DESKTOP_LINK}" "$INSTDIR\${MAIN}"
+        ${IfNot} ${Errors}
+            WriteRegDWORD HKCU "${ARP}" "DesktopShortcut" 1
+        ${EndIf}
+        ${If} ${Errors}
+            StrCpy $6 1
+        ${EndIf}
+    ${EndIf}
     Call ApplyStartup
     IfErrors 0 +2
     StrCpy $6 1

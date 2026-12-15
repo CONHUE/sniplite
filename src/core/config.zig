@@ -95,6 +95,8 @@ pub const Config = struct {
     // Pin
     pin_always_on_top: bool = true,
     pin_text_enabled: bool = true,
+    pin_border: bool = true,
+    pin_shadow: bool = true,
 
     // Record
     rec_follow_save_dir: bool = true,
@@ -117,6 +119,7 @@ pub const Config = struct {
     ocr_preserve_table: bool = true,
 
     // Hotkeys & Exclusions
+    hotkey_priority: bool = true,
     yield_hotkey_fullscreen: bool = false,
     block_apps: [1024]u8 = @splat(0),
 
@@ -231,6 +234,8 @@ pub const Config = struct {
             2 => {
                 self.pin_always_on_top = def.pin_always_on_top;
                 self.pin_text_enabled = def.pin_text_enabled;
+                self.pin_border = def.pin_border;
+                self.pin_shadow = def.pin_shadow;
             },
             3 => {
                 self.rec_follow_save_dir = def.rec_follow_save_dir;
@@ -254,6 +259,7 @@ pub const Config = struct {
                 self.ocr_preserve_table = def.ocr_preserve_table;
             },
             6 => {
+                self.hotkey_priority = def.hotkey_priority;
                 self.yield_hotkey_fullscreen = def.yield_hotkey_fullscreen;
                 self.block_apps[0] = 0;
                 self.hotkeys = def.hotkeys;

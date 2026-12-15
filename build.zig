@@ -202,6 +202,7 @@ fn windows_app(
     app_mod.addCSourceFiles(.{
         .files = &.{
             "src/platform/windows/win_main.c",
+            "src/platform/windows/win_priority.c",
             "src/platform/windows/win_config.c",
             "src/platform/windows/win_update.c",
             "src/platform/windows/win_cli.c",

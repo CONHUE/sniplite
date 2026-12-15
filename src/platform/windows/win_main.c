@@ -31,7 +31,8 @@ static HWINEVENTHOOK g_foreground_hook, g_size_hook;
 static HWND g_watched;
 static bool g_yielding, g_blocked, g_fullscreen;
 static bool g_hotkeys_disabled;
-static uint32_t g_unavailable;
+static uint32_t g_unavailable, g_priority_only;
+static bool g_priority;
 static unsigned g_retry;
 
 uint32_t win_system_language(void) {
@@ -113,6 +114,7 @@ static bool sync_hotkeys(bool suspend) {
     bool resident = !suspend && !g_win_ctx.transient;
     snip_hotkey_t wanted[SNIP_HOTKEY_COUNT] = {0};
     HWND hwnd = g_win_ctx.daemon_hwnd;
+    DWORD priority[SNIP_HOTKEY_COUNT] = {0};
     if (g_retry) {
         KillTimer(hwnd, TIMER_HOTKEY_RETRY);
         g_retry = 0;
@@ -121,23 +123,40 @@ static bool sync_hotkeys(bool suspend) {
         if (resident) wanted[i] = snip_core_hotkey(i);
         if (scroll_save && key_code(wanted[i]) == scroll_save) wanted[i].key = 0;
         if (g_registered[i].key &&
-            (wanted[i].key != g_registered[i].key || wanted[i].modifiers != g_registered[i].modifiers)) {
-            UnregisterHotKey(hwnd, i + 1);
+            (wanted[i].key != g_registered[i].key || wanted[i].modifiers != g_registered[i].modifiers ||
+             (g_priority_only & (1u << i)))) {
+            if (!(g_priority_only & (1u << i))) UnregisterHotKey(hwnd, i + 1);
             g_registered[i].key = 0;
         }
     }
+    g_priority_only = 0;
     win_record_sync_pause(!suspend && snip_core_record_pause_available(wanted));
-    if (!resident) return false;
-    bool busy = false;
-    uint32_t failures = 0;
+    if (!resident) {
+        win_priority_sync(hwnd, g_priority && !g_hotkeys_disabled ? priority : NULL);
+        return false;
+    }
+    uint32_t busy = 0, failures = 0;
     for (int i = 0; i < SNIP_HOTKEY_COUNT; i++) {
         if (!wanted[i].key || g_registered[i].key) continue;
         UINT mods = LOWORD(key_code(wanted[i])) | MOD_NOREPEAT;
         if (RegisterHotKey(hwnd, i + 1, mods, wanted[i].key)) g_registered[i] = wanted[i];
         else {
-            if (GetLastError() == ERROR_HOTKEY_ALREADY_REGISTERED) busy = true;
+            if (GetLastError() == ERROR_HOTKEY_ALREADY_REGISTERED) busy |= 1u << i;
             failures |= 1u << i;
         }
+    }
+    /* Keep native registrations as a fallback. A shortcut owned by another
+     * application can still be handled while priority mode is active. */
+    if (g_priority) {
+        for (int i = 0; i < SNIP_HOTKEY_COUNT; ++i)
+            if (g_registered[i].key || (busy & (1u << i))) priority[i] = key_code(wanted[i]);
+    }
+    if (win_priority_sync(hwnd, g_priority ? priority : NULL) && busy) {
+        g_priority_only = busy;
+        for (int i = 0; i < SNIP_HOTKEY_COUNT; ++i)
+            if (busy & (1u << i)) g_registered[i] = wanted[i];
+        failures &= ~busy;
+        busy = 0;
     }
     snip_core_hotkey_errors(failures);
     if (g_unavailable != failures) {
@@ -146,7 +165,7 @@ static bool sync_hotkeys(bool suspend) {
         sync_foreground_hook();
         tray_tip();
     }
-    return busy;
+    return busy != 0;
 }
 
 /* Only the overlapping global command yields to a scrolling capture. */
@@ -492,6 +511,7 @@ void win_apply_preferences(void) {
         if (scheduled) SetTimer(g_win_ctx.daemon_hwnd, TIMER_UPDATE, 15000, NULL);
         else KillTimer(g_win_ctx.daemon_hwnd, TIMER_UPDATE);
     }
+    g_priority = prefs.hotkey_priority;
     watch_foreground(prefs.yield_fullscreen);
     sync_foreground_hotkeys();
     tray_tip();
@@ -880,6 +900,7 @@ int WINAPI WinMain(HINSTANCE instance, HINSTANCE prev, LPSTR cmdline, int show) 
     if (g_tray_visible) Shell_NotifyIconW(NIM_DELETE, &g_tray);
     if (g_foreground_hook) UnhookWinEvent(g_foreground_hook);
     if (g_size_hook) UnhookWinEvent(g_size_hook);
+    g_priority = false;
     sync_hotkeys(true);
     if (!g_win_ctx.ocr_job) win_ocr_stop();
     win_record_shutdown();

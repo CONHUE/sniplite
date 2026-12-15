@@ -378,6 +378,11 @@ FunctionEnd
 
 Function un.RemoveLinks
     StrCpy $R1 "$INSTDIR\${MAIN}"
+    ReadRegDWORD $0 HKCU "${ARP}" "DesktopShortcut"
+    ${If} $0 == 1
+        Push "${DESKTOP_LINK}"
+        Call un.RemoveLink
+    ${EndIf}
     Push "$SMSTARTUP\sniplite.lnk"
     Call un.RemoveLink
     System::Call 'kernel32::GetFileAttributesW(w "$SMPROGRAMS\sniplite") i.r0'

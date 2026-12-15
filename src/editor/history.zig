@@ -317,6 +317,52 @@ pub const AnnotationList = struct {
         }
     };
 
+    // Sample the scene, never the retained preview. It can contain handles,
+    // stale pixels from another patch or the lens itself after a drag.
+    noinline fn render_lens(
+        self: *const AnnotationList,
+        lens: *const Annotation,
+        holes: Spotlights,
+        masked: bool,
+        dst: *const draw.Surface,
+        bg: *const draw.Surface,
+        scale: f32,
+        platform: ?*const types.Platform,
+    ) void {
+        const layout = lens.lens(dst.extent());
+        const r = layout.sample;
+        if (layout.display.intersect(dst.clip).is_empty() or !r.intersect(bg.clip).equals(r) or
+            (self.items.items.len == 1 and holes.live == null))
+            return lens.render(dst, bg, scale, platform);
+
+        // Only the sampled rectangle needs storage. Keep the full extent
+        // for mosaic cell boundaries, text layout and off-center selections.
+        const width: usize = @intCast(r.width());
+        const count = width * @as(usize, @intCast(r.height()));
+        var local: [4096]u32 = undefined;
+        const buf = if (count <= local.len) local[0..count] else std.heap.c_allocator.alloc(u32, count) catch return;
+        defer if (count > local.len) std.heap.c_allocator.free(buf);
+        const sample = draw.Surface{
+            .pixels = buf.ptr,
+            .stride = r.width(),
+            .origin_x = r.left,
+            .origin_y = r.top,
+            .clip = r,
+            .viewport = dst.extent(),
+        };
+        var y = r.top;
+        while (y < r.bottom) : (y += 1)
+            @memcpy(sample.pixel_ptr(r.left, y)[0..width], bg.pixel_ptr(r.left, y)[0..width]);
+        if (masked) draw.draw_spotlight(&sample, holes);
+        for (self.items.items) |*a| {
+            if (a.tool != .lens and a.tool != .spot) a.render(&sample, bg, scale, platform);
+        }
+        if (holes.live) |live| {
+            if (live.tool != .lens and live.tool != .spot) live.render(&sample, bg, scale, platform);
+        }
+        lens.render(dst, &sample, scale, platform);
+    }
+
     // Render all annotations (applying spotlight holes first if any exist) onto dst.
     pub fn render_all(
         self: *const AnnotationList,
@@ -338,7 +384,9 @@ pub const AnnotationList = struct {
         } else if (masked) draw.draw_spotlight(dst, holes);
 
         for (self.items.items) |*anno| {
-            if (anno.tool != .spot) {
+            if (anno.tool == .lens) {
+                self.render_lens(anno, holes, masked, dst, src_bg orelse continue, scale, platform);
+            } else if (anno.tool != .spot) {
                 anno.render(dst, src_bg, scale, platform);
             }
         }

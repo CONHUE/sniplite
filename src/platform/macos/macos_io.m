@@ -251,7 +251,6 @@ bool macos_hdr_output(void *ctx, const uint8_t *png, size_t length, int32_t mode
 @property (nonatomic, assign) CGFloat initialZoom;
 @property (nonatomic, assign) CGFloat zoomDelta;
 @property (nonatomic, assign) CGFloat opacityDelta;
-@property (nonatomic, assign) BOOL hideBorder;
 - (void)closePin;
 - (void)replaceImage:(CGImageRef)image;
 @end
@@ -683,8 +682,10 @@ void macos_pin_edit_end(void) {
     all.state = snip_core_settings().pin_top ? NSControlStateValueOn : NSControlStateValueOff;
     NSMenuItem *top_item = [menu addItemWithTitle:macos_label("Keep this pin on top") action:@selector(onMenuTopmost:) keyEquivalent:@""];
     top_item.state = (self.level == NSFloatingWindowLevel) ? NSControlStateValueOn : NSControlStateValueOff;
-    NSMenuItem *border_item = [menu addItemWithTitle:macos_label("Remove border") action:@selector(onMenuBorder:) keyEquivalent:@""];
-    border_item.state = self.hideBorder ? NSControlStateValueOn : NSControlStateValueOff;
+    NSMenuItem *border_item = [menu addItemWithTitle:macos_label("Show border") action:@selector(onMenuBorder:) keyEquivalent:@""];
+    border_item.state = self.contentView.layer.borderWidth > 0 ? NSControlStateValueOn : NSControlStateValueOff;
+    NSMenuItem *shadow = [menu addItemWithTitle:macos_label("Show shadow") action:@selector(onMenuShadow:) keyEquivalent:@""];
+    shadow.state = self.hasShadow ? NSControlStateValueOn : NSControlStateValueOff;
     [menu addItem:[NSMenuItem separatorItem]];
     [menu addItemWithTitle:macos_label("Preferences…") action:@selector(onMenuSettings:) keyEquivalent:@""];
     [menu addItemWithTitle:macos_label("Close (Esc)") action:@selector(onMenuClose:) keyEquivalent:@""];
@@ -733,8 +734,13 @@ void macos_pin_edit_end(void) {
 
 - (void)onMenuBorder:(id)sender {
     (void)sender;
-    self.hideBorder = !self.hideBorder;
-    self.contentView.layer.borderWidth = self.hideBorder ? 0 : 1.0;
+    CALayer *layer = self.contentView.layer;
+    layer.borderWidth = layer.borderWidth > 0 ? 0 : 1.0;
+}
+
+- (void)onMenuShadow:(id)sender {
+    (void)sender;
+    self.hasShadow = !self.hasShadow;
 }
 
 - (void)onMenuClose:(id)sender {
@@ -818,11 +824,12 @@ static bool create_pin_from_cgimage(macos_context_t *mac, CGImageRef img, NSRect
                   styleMask:NSWindowStyleMaskBorderless | NSWindowStyleMaskNonactivatingPanel
                     backing:NSBackingStoreBuffered
                       defer:NO];
-    panel.level = snip_core_settings().pin_top ? NSFloatingWindowLevel : NSNormalWindowLevel;
+    snip_settings_t prefs = snip_core_settings();
+    panel.level = prefs.pin_top ? NSFloatingWindowLevel : NSNormalWindowLevel;
     panel.releasedWhenClosed = NO;
     panel.hidesOnDeactivate = NO;
     panel.collectionBehavior = NSWindowCollectionBehaviorCanJoinAllSpaces | NSWindowCollectionBehaviorFullScreenAuxiliary;
-    panel.hasShadow = YES;
+    panel.hasShadow = prefs.pin_shadow;
     panel.baseSize = original;
     panel.zoomFactor = zoom;
     panel.pinImage = CGImageRetain(img);
@@ -832,7 +839,7 @@ static bool create_pin_from_cgimage(macos_context_t *mac, CGImageRef img, NSRect
     content.wantsLayer = YES;
     content.layer.contents = (__bridge id)img;
     content.layer.contentsScale = scale;
-    content.layer.borderWidth = 1.0;
+    content.layer.borderWidth = prefs.pin_border ? 1.0 : 0;
     content.layer.borderColor = [NSColor colorWithRed:0.10 green:0.55 blue:1.0 alpha:0.65].CGColor;
     panel.contentView = content;
 

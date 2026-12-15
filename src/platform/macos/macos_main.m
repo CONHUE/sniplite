@@ -118,8 +118,15 @@ static UInt32 g_tokens[SNIP_HOTKEY_COUNT], g_next_token, g_long_token;
 static snip_hotkey_t g_overlay_pin, g_long_save;
 static bool g_autostart;
 static bool g_pin_top;
-static bool g_hotkeys_disabled;
+static bool g_hotkeys_disabled, g_priority;
+static uint8_t priority_keys[128];
 static bool g_yielding;
+
+/* Carbon remains available without Accessibility permission. */
+static bool shortcut_active(uint32_t slot) {
+    return g_hotkeys[slot] || (g_priority && g_bindings[slot].key && macos_hotkey_code(g_bindings[slot].key) >= 0 &&
+                              g_mac_ctx.event_tap && CGEventTapIsEnabled(g_mac_ctx.event_tap));
+}
 
 static void sync_hotkeys(bool suspend);
 #import "macos_cli.m"
@@ -172,7 +179,7 @@ static void dispatch_hotkey(uint32_t token) {
     /* A queued press belongs to one registration, even after a rebind. */
     uint32_t slot = 0;
     while (slot < SNIP_HOTKEY_COUNT && g_tokens[slot] != token) ++slot;
-    if (slot == SNIP_HOTKEY_COUNT || !g_hotkeys[slot] || g_mac_ctx.capture_pending || snip_core_is_capturing()) return;
+    if (slot == SNIP_HOTKEY_COUNT || !shortcut_active(slot) || g_mac_ctx.capture_pending || snip_core_is_capturing()) return;
     if (macos_dialog_active() || macos_pin_hotkey(g_bindings[slot])) return;
     snip_core_on_hotkey(slot);
 }
@@ -186,7 +193,7 @@ static void close_pins(void *ctx) {
     macos_pin_close_all(ctx);
 }
 
-/* Intercept special top-row events only for configured shortcuts. */
+/* Reuse the top-row tap for ordinary global shortcuts only on opt-in. */
 static CGEventRef top_row_event_callback(CGEventTapProxy proxy,
                                          CGEventType type,
                                          CGEventRef event,
@@ -199,6 +206,7 @@ static CGEventRef top_row_event_callback(CGEventTapProxy proxy,
     }
 
     uint32_t key = 0;
+    int64_t code = -1;
     bool down = type == kCGEventKeyDown;
     bool repeat = false;
     if ((uint32_t)type == 14u) {
@@ -210,28 +218,33 @@ static CGEventRef top_row_event_callback(CGEventTapProxy proxy,
         down = ((ev.data1 >> 8) & 255) == 10;
         repeat = (ev.data1 & 1) != 0;
     } else {
-        int64_t code = CGEventGetIntegerValueField(event, kCGKeyboardEventKeycode);
+        code = CGEventGetIntegerValueField(event, kCGKeyboardEventKeycode);
         if (code == 160) key = 0x72;
         if (code == 177 || code == 131) key = 0x73;
         repeat = CGEventGetIntegerValueField(event, kCGKeyboardEventAutorepeat) != 0;
     }
-    if (!key) return event;
-    /* Pair releases with the press we swallowed, even after opening an overlay. */
-    static bool held[4];
-    bool *pressed = &held[key - 0x70];
+    bool special = key != 0;
+    if (!special && (code < 0 || code >= (int64_t)sizeof(priority_keys))) return event;
+    /* A global press can suspend its own binding before the matching release. */
+    static bool held[sizeof(priority_keys) + 4];
+    bool *pressed = &held[special ? sizeof(priority_keys) + key - 0x70 : (size_t)code];
     if (!down || repeat) {
         bool consumed = *pressed;
         if (!down) *pressed = false;
         return consumed ? NULL : event;
     }
     *pressed = false;
+    if (!special) {
+        key = priority_keys[code];
+        if (!key) return event;
+    }
     CGEventFlags flags = CGEventGetFlags(event);
     uint32_t modifiers = 0;
     if (flags & kCGEventFlagMaskShift) modifiers |= SNIP_MOD_SHIFT;
     if (flags & kCGEventFlagMaskControl) modifiers |= SNIP_MOD_CTRL;
     if (flags & kCGEventFlagMaskAlternate) modifiers |= SNIP_MOD_ALT;
     if (flags & kCGEventFlagMaskCommand) modifiers |= SNIP_MOD_SUPER;
-    if (snip_core_prefs_recording_key()) {
+    if (special && snip_core_prefs_recording_key()) {
         *pressed = true;
         dispatch_async(dispatch_get_main_queue(), ^{ macos_prefs_function_key(key, modifiers); });
         return NULL;
@@ -239,8 +252,8 @@ static CGEventRef top_row_event_callback(CGEventTapProxy proxy,
     /* A special top-row key (e.g. Mission Control) has no ordinary keyDown
      * while global bindings are suspended. Route it only to its own editor. */
     snip_hotkey_t toggle = g_mac_ctx.editor_toggle;
-    if ((key == g_overlay_pin.key && modifiers == g_overlay_pin.modifiers) ||
-        (key == toggle.key && modifiers == toggle.modifiers)) {
+    if (special && ((key == g_overlay_pin.key && modifiers == g_overlay_pin.modifiers) ||
+                    (key == toggle.key && modifiers == toggle.modifiers))) {
         for (int i = 0; i < g_mac_ctx.display_count; ++i) {
             NSPanel *panel = (__bridge NSPanel *)g_mac_ctx.slots[i].overlay_panel;
             if (!panel.keyWindow) continue;
@@ -252,14 +265,14 @@ static CGEventRef top_row_event_callback(CGEventTapProxy proxy,
             return NULL;
         }
     }
-    if (key == g_long_save.key && modifiers == g_long_save.modifiers) {
+    if (special && key == g_long_save.key && modifiers == g_long_save.modifiers) {
         *pressed = true;
         UInt32 token = g_long_token;
         dispatch_async(dispatch_get_main_queue(), ^{ macos_long_hotkey(token); });
         return NULL;
     }
     for (uint32_t slot = 0; slot < SNIP_HOTKEY_COUNT; slot++) {
-        if (!g_hotkeys[slot] || g_bindings[slot].key != key || g_bindings[slot].modifiers != modifiers) continue;
+        if (g_bindings[slot].key != key || g_bindings[slot].modifiers != modifiers || !shortcut_active(slot)) continue;
         *pressed = true;
         UInt32 token = g_tokens[slot];
         dispatch_async(dispatch_get_main_queue(), ^{ dispatch_hotkey(token); });
@@ -274,7 +287,8 @@ void macos_sync_event_tap(void) {
     bool needed = snip_core_prefs_recording_key() || (g_overlay_pin.key >= 0x70 && g_overlay_pin.key <= 0x73) ||
         (toggle >= 0x70 && toggle <= 0x73) || (g_long_save.key >= 0x70 && g_long_save.key <= 0x73);
     for (int i = 0; i < SNIP_HOTKEY_COUNT; ++i)
-        if (g_hotkeys[i] && g_bindings[i].key >= 0x70 && g_bindings[i].key <= 0x73) needed = true;
+        if ((g_priority && g_bindings[i].key) ||
+            (g_hotkeys[i] && g_bindings[i].key >= 0x70 && g_bindings[i].key <= 0x73)) needed = true;
     bool allowed = needed && macos_has_accessibility_permission();
     if (!allowed || (g_mac_ctx.event_tap && !CFMachPortIsValid(g_mac_ctx.event_tap))) {
         if (g_mac_ctx.event_tap) {
@@ -363,6 +377,13 @@ static void sync_hotkeys(bool suspend) {
         g_hotkeys[i] = NULL;
         g_bindings[i] = wanted[i];
     }
+    memset(priority_keys, 0, sizeof(priority_keys));
+    if (g_priority && !suspend) {
+        for (uint32_t i = 0; i < SNIP_HOTKEY_COUNT; ++i) {
+            int code = macos_hotkey_code(wanted[i].key);
+            if (code >= 0 && code < (int)sizeof(priority_keys)) priority_keys[code] = (uint8_t)wanted[i].key;
+        }
+    }
     if (macos_pause_shortcut) macos_pause_shortcut(!suspend);
     if (suspend) {
         if (g_hotkeys_disabled || g_yielding) macos_sync_event_tap();
@@ -380,8 +401,12 @@ static void sync_hotkeys(bool suspend) {
             failures |= 1u << i;
         }
     }
-    snip_core_hotkey_errors(failures);
     macos_sync_event_tap();
+    if (g_priority && failures) {
+        for (uint32_t i = 0; i < SNIP_HOTKEY_COUNT; ++i)
+            if (shortcut_active(i)) failures &= ~(1u << i);
+    }
+    snip_core_hotkey_errors(failures);
 }
 
 /* Only the matching global binding yields to a scrolling capture. */
@@ -447,6 +472,7 @@ void macos_apply_preferences(void) {
     if (cli_once) return;
     macos_update_schedule(&g_mac_ctx);
     snip_settings_t prefs = snip_core_settings();
+    g_priority = prefs.hotkey_priority;
     macos_record_set_border(prefs.rec_border);
     NSStatusItem *item = (__bridge NSStatusItem *)g_mac_ctx.status_item;
     if (item.visible != prefs.show_tray) item.visible = prefs.show_tray;

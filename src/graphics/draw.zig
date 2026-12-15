@@ -1121,8 +1121,8 @@ pub fn draw_star(
     }
 }
 
-// The destination is an overlay or a separate export image. Always sample
-// the frozen original and advance an integer phase instead of dividing per pixel.
+// The source is a stable crop or the original frame for an empty scene.
+// Advance an integer phase instead of dividing per pixel.
 pub fn draw_lens(dst: *const Surface, src: *const Surface, sample: Rect, display: Rect, border: i32, color: u32) void {
     if (sample.is_empty() or !sample.intersect(src.clip).equals(sample)) return;
     draw_frame(dst, sample, border, color, 255);

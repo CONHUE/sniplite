@@ -713,7 +713,11 @@ typedef struct {
     RECT bounds, view;
     float zoom, start_zoom;
     int opacity, wheel[2], corner;
-    bool topmost, dragging, coarse, saving, hide_border;
+    bool topmost, dragging, coarse, saving, border, shadow;
+    int radius, halo_radius, halo_alpha;
+    HWND halo[4];
+    HFONT badge_font;
+    unsigned edges;
     POINT start, anchor;
     POINT wheel_anchor;
     RECT wheel_base;
@@ -730,7 +734,7 @@ static const uint32_t *stitch_pixels;
 static snip_size_t stitch_size;
 enum { PIN_BADGE = 1, PIN_REFINE };
 enum { PIN_COPY = 1, PIN_SAVE, PIN_EDIT, PIN_OCR, PIN_RESET, PIN_TOP_ALL, PIN_TOP,
-       PIN_BORDER, PIN_CLOSE, PIN_CLOSE_ALL, PIN_PREFS, PIN_TRANSFORM = 20 };
+       PIN_BORDER, PIN_SHADOW, PIN_CLOSE, PIN_CLOSE_ALL, PIN_PREFS, PIN_TRANSFORM = 20 };
 
 static win_pin_data_t *pin_data(HWND hwnd) {
     return (win_pin_data_t *)(intptr_t)GetWindowLongPtrW(hwnd, GWLP_USERDATA);
@@ -780,15 +784,16 @@ static bool draw_pin_image(win_pin_data_t *p, HDC dst, RECT r, bool coarse) {
 static bool draw_pin(win_pin_data_t *p, HDC dst, RECT r, bool coarse) {
     if (!draw_pin_image(p, dst, r, coarse)) return false;
     HBRUSH brush = GetStockObject(DC_BRUSH);
-    if (!p->hide_border) {
+    if (p->border) {
         SetDCBrushColor(dst, GetForegroundWindow() == p->hwnd ? RGB(26, 140, 255) : RGB(128, 128, 128));
         FrameRect(dst, &r, brush);
     }
     if (*p->badge) {
         int pad = MulDiv(6, GetDpiForWindow(p->hwnd), 96);
-        HFONT font = CreateFontW(-2 * pad, 0, 0, 0, FW_NORMAL, 0, 0, 0, DEFAULT_CHARSET,
-                                0, 0, ANTIALIASED_QUALITY, DEFAULT_PITCH, win_ui_face());
-        HGDIOBJ old = font ? SelectObject(dst, font) : NULL;
+        if (!p->badge_font)
+            p->badge_font = CreateFontW(-2 * pad, 0, 0, 0, FW_NORMAL, 0, 0, 0, DEFAULT_CHARSET,
+                                        0, 0, ANTIALIASED_QUALITY, DEFAULT_PITCH, win_ui_face());
+        HGDIOBJ old = p->badge_font ? SelectObject(dst, p->badge_font) : NULL;
         SIZE sz = {0};
         GetTextExtentPoint32W(dst, p->badge, lstrlenW(p->badge), &sz);
         RECT label = {max(0, r.left), max(0, r.top), 0, 0};
@@ -800,7 +805,6 @@ static bool draw_pin(win_pin_data_t *p, HDC dst, RECT r, bool coarse) {
         SetTextColor(dst, RGB(255, 255, 255));
         DrawTextW(dst, p->badge, -1, &label, DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
         if (old) SelectObject(dst, old);
-        if (font) DeleteObject(font);
     }
     return true;
 }
@@ -813,13 +817,90 @@ static void pin_geometry(win_pin_data_t *p, RECT bounds, RECT view) {
     p->view = view;
 }
 
+enum { PIN_MAX_RADIUS = 48 };
+
+static int pin_radius(HWND hwnd) {
+    return max(1, min(PIN_MAX_RADIUS, MulDiv(10, GetDpiForWindow(hwnd), 96)));
+}
+
+static POINT shadow_position(RECT view, int r, int i) {
+    return (POINT){i == 3 ? view.right : view.left - r,
+                   i == 0 ? view.top - r : i == 1 ? view.bottom : view.top};
+}
+
+/* The four strips pass input through to other applications. Keeping only
+ * the perimeter avoids allocating and copying a second image at each zoom.
+ * Reuse the staging DIB once the pin itself is committed. */
+static void clear_shadow(win_pin_data_t *p) {
+    for (int i = 0; i < 4; ++i) {
+        if (p->halo[i]) DestroyWindow(p->halo[i]);
+        p->halo[i] = NULL;
+    }
+}
+
+static void update_shadow(win_pin_data_t *p, HDC dc, RECT image, RECT view) {
+    if (!p->shadow) {
+        if (p->halo[0]) clear_shadow(p);
+        return;
+    }
+    if (p->halo[0] && EqualRect(&p->view, &view) && EqualRect(&p->bounds, &image) &&
+        p->halo_alpha == p->opacity && p->halo_radius == p->radius) return;
+    int r = p->radius, w = view.right - view.left, h = view.bottom - view.top;
+    int fade[PIN_MAX_RADIUS];
+    for (int i = 0; i < r; ++i) fade[i] = 256 * (r - i) * (r - i) / (r * r);
+    bool edges[] = {view.top == image.top, view.bottom == image.bottom,
+                    view.left == image.left, view.right == image.right};
+    bool visible = IsWindowVisible(p->hwnd);
+    BLENDFUNCTION blend = {AC_SRC_OVER, 0, (BYTE)(p->opacity * 255 / 100), AC_SRC_ALPHA};
+    GdiFlush();
+    for (int i = 0; i < 4; ++i) {
+        if (!p->halo[i]) {
+            p->halo[i] = CreateWindowExW(WS_EX_NOACTIVATE | WS_EX_TRANSPARENT | WS_EX_TOOLWINDOW | WS_EX_LAYERED,
+                                         L"STATIC", NULL, WS_POPUP, 0, 0, 1, 1, p->hwnd, NULL, p->win->instance, NULL);
+            if (!p->halo[i]) goto fail;
+        }
+        HWND strip = p->halo[i];
+        if (!edges[i]) {
+            p->edges &= ~(1u << i);
+            ShowWindow(strip, SW_HIDE);
+            continue;
+        }
+        p->edges |= 1u << i;
+        SIZE size = i < 2 ? (SIZE){w + 2 * r, r} : (SIZE){r, h};
+        for (int y = 0; y < size.cy; ++y) {
+            uint32_t *row = pin_stage.pixels + (size_t)y * pin_stage.w;
+            if (i < 2) {
+                unsigned a = i ? 62 * fade[y] >> 8 : 30 * fade[r - y - 1] >> 8;
+                for (int x = 0; x < r; ++x) {
+                    row[x] = (a * fade[r - x - 1] >> 8) << 24;
+                    row[w + r + x] = (a * fade[x] >> 8) << 24;
+                }
+                for (int x = r; x < w + r; ++x) row[x] = a << 24;
+            } else {
+                for (int x = 0; x < r; ++x)
+                    row[x] = (45u * fade[i == 2 ? r - x - 1 : x] >> 8) << 24;
+            }
+        }
+        POINT origin = {0};
+        POINT pos = shadow_position(view, r, i);
+        if (!UpdateLayeredWindow(strip, NULL, &pos, &size, dc, &origin, 0, &blend, ULW_ALPHA)) goto fail;
+        if (visible && !IsWindowVisible(strip)) ShowWindow(strip, SW_SHOWNOACTIVATE);
+    }
+    p->halo_alpha = p->opacity;
+    p->halo_radius = r;
+    return;
+fail:
+    clear_shadow(p);
+}
+
 /* Commit geometry and pixels in one operation so a resize cannot leave an old outline. */
 static bool present_pin(win_pin_data_t *p, RECT bounds, bool coarse) {
     RECT view = pin_view(bounds);
     SIZE size = {view.right - view.left, view.bottom - view.top};
-    if (!pin_stage.dib || pin_stage.w < size.cx || pin_stage.h < size.cy) {
+    int pad = p->shadow ? 2 * p->radius : 0;
+    if (!pin_stage.dib || pin_stage.w < size.cx + pad || pin_stage.h < size.cy) {
         release_stage();
-        if (!pin_bitmap(&pin_stage, (size.cx + 63) & ~63, (size.cy + 63) & ~63)) return false;
+        if (!pin_bitmap(&pin_stage, (size.cx + pad + 63) & ~63, (size.cy + 63) & ~63)) return false;
     }
     bool large = (int64_t)pin_stage.w * pin_stage.h >= 1024 * 1024;
     bool timer = (large || coarse) && SetTimer(p->hwnd, PIN_REFINE, 120, NULL);
@@ -835,6 +916,7 @@ static bool present_pin(win_pin_data_t *p, RECT bounds, bool coarse) {
     POINT position = {view.left, view.top}, origin = {0};
     BLENDFUNCTION blend = {AC_SRC_OVER, 0, (BYTE)(p->opacity * 255 / 100), 0};
     BOOL ok = drawn && UpdateLayeredWindow(p->hwnd, NULL, &position, &size, dc, &origin, 0, &blend, ULW_ALPHA);
+    if (ok) update_shadow(p, dc, bounds, view);
     DeleteDC(dc);
     if (large && !timer) release_stage();
     if (ok) {
@@ -866,7 +948,17 @@ static void move_pin(win_pin_data_t *p, int x, int y, bool final) {
     RECT view = pin_view(bounds);
     if (!EqualRect(&view, &shifted)) {
         present_pin(p, bounds, p->coarse);
-    } else if (SetWindowPos(p->hwnd, NULL, view.left, view.top, 0, 0, SWP_NOACTIVATE | SWP_NOZORDER | SWP_NOSIZE)) {
+    } else {
+        UINT flags = SWP_NOACTIVATE | SWP_NOZORDER | SWP_NOSIZE;
+        if (p->halo[0]) {
+            HDWP moves = BeginDeferWindowPos(5);
+            if (moves) moves = DeferWindowPos(moves, p->hwnd, NULL, view.left, view.top, 0, 0, flags);
+            for (int i = 0; moves && i < 4; ++i) {
+                POINT pos = shadow_position(view, p->radius, i);
+                moves = DeferWindowPos(moves, p->halo[i], NULL, pos.x, pos.y, 0, 0, flags);
+            }
+            if (!moves || !EndDeferWindowPos(moves)) return;
+        } else if (!SetWindowPos(p->hwnd, NULL, view.left, view.top, 0, 0, flags)) return;
         pin_geometry(p, bounds, view);
     }
 }
@@ -1050,7 +1142,13 @@ static void edit_pin(win_pin_data_t *p) {
     else win_pin_edit_end();
 }
 
+static void drop_pin_font(win_pin_data_t *p) {
+    if (p->badge_font) DeleteObject(p->badge_font);
+    p->badge_font = NULL;
+}
+
 static void free_pin(win_pin_data_t *p) {
+    drop_pin_font(p);
     DeleteObject(p->image.dib);
     free(p);
 }
@@ -1095,9 +1193,12 @@ static void pin_command(win_pin_data_t *p, int cmd) {
             break;
         case PIN_TOP: pin_top(p, !p->topmost); break;
         case PIN_BORDER:
-            p->hide_border = !p->hide_border;
-            present_pin(p, p->bounds, p->coarse);
+        case PIN_SHADOW: {
+            bool *flag = cmd == PIN_BORDER ? &p->border : &p->shadow;
+            *flag = !*flag;
+            if (!present_pin(p, p->bounds, p->coarse)) *flag = !*flag;
             break;
+        }
         case PIN_CLOSE: DestroyWindow(p->hwnd); break;
         case PIN_CLOSE_ALL: win_pin_close_all(win); break;
         case PIN_PREFS: snip_core_on_action(SNIP_ACTION_OPEN_SETTINGS); break;
@@ -1156,7 +1257,8 @@ static void pin_menu(win_pin_data_t *p, POINT point) {
     win_append_menu(menu, MF_STRING | (p->zoom == 1 ? MF_GRAYED : 0), PIN_RESET, WL_ORIGINAL_SIZE);
     win_append_menu(menu, MF_STRING | (prefs.pin_top ? MF_CHECKED : 0), PIN_TOP_ALL, WL_KEEP_PINS_ON_TOP_BY_DEFAULT);
     win_append_menu(menu, MF_STRING | (p->topmost ? MF_CHECKED : 0), PIN_TOP, WL_KEEP_THIS_PIN_ON_TOP);
-    win_append_menu(menu, MF_STRING | (p->hide_border ? MF_CHECKED : 0), PIN_BORDER, WL_REMOVE_BORDER);
+    win_append_menu(menu, MF_STRING | (p->border ? MF_CHECKED : 0), PIN_BORDER, WL_SHOW_BORDER);
+    win_append_menu(menu, MF_STRING | (p->shadow ? MF_CHECKED : 0), PIN_SHADOW, WL_SHOW_SHADOW);
     AppendMenuW(menu, MF_SEPARATOR, 0, NULL);
     win_append_menu(menu, MF_STRING, PIN_CLOSE, WL_CLOSE_ESC);
     win_append_menu(menu, MF_STRING, PIN_CLOSE_ALL, WL_CLOSE_ALL_PINS);
@@ -1196,7 +1298,24 @@ static LRESULT CALLBACK pin_wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) 
         case WM_APP + 1:
             if (IsWindowVisible(hwnd)) present_pin(p, p->bounds, p->coarse);
             return 0;
-        case WM_DPICHANGED: return 0;
+        case WM_SHOWWINDOW:
+            for (int i = 0; i < 4; ++i)
+                if (p->halo[i] && (p->edges & (1u << i)))
+                    ShowWindow(p->halo[i], wp ? SW_SHOWNOACTIVATE : SW_HIDE);
+            break;
+        case WM_DPICHANGED:
+            PostMessageW(hwnd, WM_APP + 2, 0, 0);
+            return 0;
+        case WM_APP + 2: {
+            drop_pin_font(p);
+            int radius = pin_radius(hwnd);
+            if (radius != p->radius) {
+                int old = p->radius;
+                p->radius = radius;
+                if (p->shadow && !present_pin(p, p->bounds, p->coarse)) p->radius = old;
+            }
+            return 0;
+        }
         case WM_DISPLAYCHANGE: {
             RECT r = p->bounds;
             keep_pin_visible(&r);
@@ -1278,6 +1397,7 @@ static LRESULT CALLBACK pin_wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) 
         case WM_TIMER:
             if (wp == PIN_BADGE) {
                 KillTimer(hwnd, PIN_BADGE);
+                drop_pin_font(p);
                 p->badge[0] = 0;
                 present_pin(p, p->bounds, p->coarse);
             } else if (wp == PIN_REFINE) {
@@ -1340,7 +1460,10 @@ static bool present_new_pin(win_context_t *win, int x, int y, pin_bitmap_t image
     p->image = image;
     p->zoom = 1;
     p->opacity = 100;
-    p->topmost = snip_core_settings().pin_top;
+    snip_settings_t prefs = snip_core_settings();
+    p->topmost = prefs.pin_top;
+    p->border = prefs.pin_border;
+    p->shadow = prefs.pin_shadow;
     int w = image.w, h = image.h;
     if (at_cursor) {
         POINT pt = {0};
@@ -1367,6 +1490,7 @@ static bool present_new_pin(win_context_t *win, int x, int y, pin_bitmap_t image
         return false;
     }
     p->hwnd = hwnd;
+    p->radius = pin_radius(hwnd);
     SetWindowLongPtrW(hwnd, GWLP_USERDATA, (LONG_PTR)p);
     if (!present_pin(p, (RECT){x, y, x + w, y + h}, false)) {
         DestroyWindow(hwnd);

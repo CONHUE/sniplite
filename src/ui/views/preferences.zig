@@ -96,6 +96,8 @@ const WidgetId = enum(u16) {
     // Pin
     pin_top = 300,
     pin_text = 301,
+    pin_border = 302,
+    pin_shadow = 303,
     // Record
     rec_follow = 400,
     rec_custom = 401,
@@ -157,6 +159,7 @@ const WidgetId = enum(u16) {
     hk_color,
     hk_fullscreen = 740,
     field_apply,
+    hk_priority,
     // Update & About
     upd_check = 900,
     upd_install,
@@ -385,6 +388,8 @@ pub const PrefsUi = struct {
                 // PG_PIN
                 self.add_choice(.checkbox, x0, &y, pane_w, row_h, gap, .pin_top, locale.tr(.keep_pinned_windows_always_on), cfg.pin_always_on_top);
                 self.add_choice(.checkbox, x0, &y, pane_w, row_h, gap, .pin_text, locale.tr(.allow_pinning_plain_clipboard_text), cfg.pin_text_enabled);
+                self.add_choice(.checkbox, x0, &y, pane_w, row_h, gap, .pin_border, locale.tr(.pin_border), cfg.pin_border);
+                self.add_choice(.checkbox, x0, &y, pane_w, row_h, gap, .pin_shadow, locale.tr(.pin_shadow), cfg.pin_shadow);
             },
             3 => {
                 // PG_RECORD
@@ -457,6 +462,7 @@ pub const PrefsUi = struct {
             6 => {
                 // PG_HOTKEYS
                 self.add_heading_help(platform, x0, &y, pane_w, scale, locale.tr(.global_hotkeys), locale.tr(.click_to_record_esc_or));
+                self.add_check_help(platform, x0, &y, pane_w, row_h, gap, scale, .hk_priority, locale.tr(.hotkey_priority), cfg.hotkey_priority, locale.tr(.hotkey_priority_hint));
                 const hk_labels: [config.HOTKEY_COUNT]i18n.StringId = .{ .page_capture, .capture_and_copy, .save_full_screen, .pin_clipboard, .toggle_pins, .color_picker, .record_screen, .ocr_text, .ocr_copy, .long_screenshot, .save_active_window };
                 for (0..config.HOTKEY_COUNT + config.EDITOR_COUNT) |row| {
                     // Preserve the 1.x display order without changing persisted slot numbers.
@@ -1077,6 +1083,8 @@ pub const PrefsUi = struct {
             .engine_gdi => cfg.capture_gdi = true,
             .pin_top => cfg.pin_always_on_top = !cfg.pin_always_on_top,
             .pin_text => cfg.pin_text_enabled = !cfg.pin_text_enabled,
+            .pin_border => cfg.pin_border = !cfg.pin_border,
+            .pin_shadow => cfg.pin_shadow = !cfg.pin_shadow,
             .rec_follow => cfg.rec_follow_save_dir = true,
             .rec_custom => cfg.rec_follow_save_dir = false,
             .rec_border => cfg.rec_border = !cfg.rec_border,
@@ -1087,6 +1095,7 @@ pub const PrefsUi = struct {
             .pick_live => cfg.picker_live = !cfg.picker_live,
             .ocr_enabled => cfg.ocr_enabled = !cfg.ocr_enabled,
             .ocr_table => cfg.ocr_preserve_table = !cfg.ocr_preserve_table,
+            .hk_priority => cfg.hotkey_priority = !cfg.hotkey_priority,
             .hk_fullscreen => cfg.yield_hotkey_fullscreen = !cfg.yield_hotkey_fullscreen,
             else => {},
         }

@@ -873,11 +873,27 @@ static HWND gpu_window(int i) {
     return gpu_windows[i];
 }
 
+/* Size empty, unredirected targets while hidden. The adapter can enumerate
+ * displays in a different order or change after launch, so prime still
+ * applies the live bounds when it reveals them. */
+static BOOL CALLBACK prepare_target(HMONITOR monitor, HDC dc, LPRECT rect, LPARAM context) {
+    (void)monitor;
+    (void)dc;
+    int *index = (int *)context;
+    HWND hwnd = gpu_window((*index)++);
+    if (hwnd)
+        SetWindowPos(hwnd, NULL, rect->left, rect->top, rect->right - rect->left, rect->bottom - rect->top,
+                     SWP_NOACTIVATE | SWP_NOREDRAW | SWP_NOZORDER | SWP_NOCOPYBITS);
+    return *index < SNIP_MAX_DISPLAYS;
+}
+
 void win_overlay_prepare(HINSTANCE instance) {
     int count = min(GetSystemMetrics(SM_CMONITORS), SNIP_MAX_DISPLAYS);
     for (int i = 1; i < count; ++i) create_capture_window(instance, i);
-    if (!snip_core_settings().capture_gdi)
-        for (int i = 0; i < count; ++i) gpu_window(i);
+    if (!snip_core_settings().capture_gdi) {
+        int index = 0;
+        EnumDisplayMonitors(NULL, NULL, prepare_target, (LPARAM)&index);
+    }
 }
 
 /* Overlap the first desktop refresh with displaying empty targets. Never
